@@ -1,0 +1,12 @@
+{
+  "name": "reqflow-nightwatch",
+  "version": "0.1.0",
+  "description": "Overnight AI agent crew that keeps ReqFlow's dependencies up to date. Built with Tirion, run on Omega.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "author": "Sraman Nandi",
+  "engines": {
+    "node": ">=22.18"
+  }
+}
