@@ -47,10 +47,12 @@ function folderItems({ folder, outdated, fixes }) {
     const earlier = items.get(fix.name);
     const severities = [earlier?.security, fix.severity].map((severity) => SEVERITIES.indexOf(severity));
     const security = SEVERITIES[Math.max(...severities)];
+    const all = [...(earlier?.advisories ?? []), ...(fix.advisories ?? [])];
+    const advisories = [...new Map(all.map((advisory) => [advisory.url ?? advisory.title, advisory])).values()];
     if (earlier?.security && RISKS.indexOf(earlier.risk) >= RISKS.indexOf(riskOf(bump))) {
-      add(fix.name, { ...earlier, security });
+      add(fix.name, { ...earlier, security, advisories });
     } else {
-      add(fix.name, { current, target, bump, risk: riskOf(bump), security });
+      add(fix.name, { current, target, bump, risk: riskOf(bump), security, advisories });
     }
   }
   return [...items.values()];

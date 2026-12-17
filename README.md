@@ -5,7 +5,7 @@ An overnight crew of AI agents that keeps [ReqFlow](https://reqflowapi.com)'s de
 - Written with **Tirion** (Sonar's coding agent), with SonarQube Cloud checks
 - Runs on **Omega** (Future AGI's framework for long-running agent teams)
 
-> Status: skeleton. The agent code is being built with Tirion during the hackathon.
+> Status: Scout, Fixer and Gatekeeper work. Reporter is next. The agent code is being built with Tirion during the hackathon.
 
 ## The chore
 
@@ -17,7 +17,7 @@ ReqFlow has three parts (backend, frontend, desktop), each with its own `package
 |---|---|
 | **Scout** | Finds outdated and vulnerable packages in each part (`npm outdated`, `npm audit`) and builds the night's work queue. |
 | **Fixer** | Takes one package at a time, updates it on its own branch, then runs the build and tests. |
-| **Gatekeeper** | Runs the SonarQube check. Opens a pull request only if the build, the tests and SonarQube all pass. Otherwise it rolls the change back and writes down why. |
+| **Gatekeeper** | Opens a draft pull request once the build and tests pass, and waits for the SonarQube Cloud quality gate. If it passes, the pull request is marked ready for review. Otherwise it is closed, its branch is deleted and the reason is logged. |
 | **Reporter** | Writes the morning report: what got updated, what failed and why, and what needs a human. |
 
 ## Built to survive the night
@@ -33,12 +33,12 @@ Requires Node.js 22.18+.
 
 ```sh
 npm install
-npm run scout   # dry run: scan the target, print the work queue, log what Fixer would do
+npm run scout   # dry run: scan the target, print the work queue, log what the agents would do
 npm run fix     # the real run, when config.json has "dryRun": false
 npm test
 ```
 
-Scout and Fixer are built so far. To use another config file, put it in this folder and add `-- --config <file>`.
+To use another config file, put it in this folder and add `-- --config <file>`.
 
 Settings are in `config.json`:
 
@@ -46,20 +46,21 @@ Settings are in `config.json`:
 |---|---|
 | `target` | Repo path (relative to `config.json`) or git URL. A URL with a token or password in it is refused |
 | `folders` | `"auto"` for every folder with a `package.json`, or a list such as `["backend", "frontend"]` |
-| `maxPullRequestsPerNight` | Pull request limit (takes effect once Gatekeeper exists) |
+| `maxPullRequestsPerNight` | Most pull requests one run opens, including those it closes again |
 | `timeBudgetMinutes` | Items not started within this time are deferred |
-| `stepTimeoutMinutes` | Time limit for each `install`, `build` and `test` of one update. Default: 15, 15 and 30 |
+| `stepTimeoutMinutes` | Time limit for each `install`, `build` and `test` of one update, and for its quality `gate`. Default: 15, 15, 30 and 20 |
 | `dryRun` | Look, but change nothing. `npm run scout` always sets this |
 | `npmPath` | Optional absolute path to npm. Default: the npm next to the running Node |
 | `gitPath` | Optional absolute path to git. Default: `/usr/bin/git` |
+| `ghPath` | Absolute path to the GitHub CLI, needed for a GitHub target. Default: `/usr/bin/gh` |
 
-Commands are never looked up on `PATH`. If npm or git is not at its path, the run stops with an error.
+Commands are never looked up on `PATH`. If npm, git or a needed gh is not at its path, the run stops with an error.
 
 Risk levels: **green** is a patch, **yellow** a minor, **red** a major (including security fixes that need one).
 
 ### What Fixer does
 
-A real run clones the target's current commit into `work/<run-id>/`. Your own checkout is never touched, and nothing is pushed. For each queue item, Fixer:
+A real run clones the target's current commit into `work/<run-id>/`. Your own checkout is never touched. For each queue item, Fixer:
 
 1. creates the branch `nightwatch/<package>-<new-version>` (plus `-<folder>` if another folder's update has that name)
 2. updates that one package with npm
@@ -70,9 +71,21 @@ The finished branches wait in `work/<run-id>/`. Delete that folder once you no l
 
 A real run executes the updated packages' install scripts and the target's build and tests **with your user's permissions**. The log in `runs/` keeps the end of each command's output, so read it before you commit it.
 
+### What Gatekeeper does
+
+It only works when `target` is a GitHub URL. Log in once with `gh auth login` and `gh auth setup-git`, and turn on SonarQube Cloud's automatic analysis for the repo. For each update Fixer committed, Gatekeeper:
+
+1. pushes the branch. Only `nightwatch/*` branches can be pushed, never the default branch
+2. opens a draft pull request with the versions, risk, security advisories and build and test results
+3. waits for the SonarQube Cloud quality gate. Only an explicit pass counts
+4. passed: marks it ready for review, with the labels `nightwatch` and the risk level
+5. failed or timed out: closes it, deletes the remote branch and logs why
+
+Red updates, and those past the limit, get a log entry but no pull request. An update that already has a pull request waiting for review is left alone. Branches with someone else's commits are never overwritten or deleted.
+
 ### If a run is killed
 
-Run the same command again: it continues from the last finished step (branch, install, build, test or commit) of the item it was on, as long as the config is unchanged and the time budget has not run out. Otherwise a new run starts, and the next real run deletes the half-done branch.
+Run the same command again: it continues from the last finished step (branch, install, build, test, commit, push, pull request, gate or verdict) of the item it was on, as long as the config is unchanged and the time budget has not run out. Otherwise a new run starts, and the next real run deletes the half-done branch. A draft pull request that was left open is replaced when a later run makes the same update.
 
 Only one run can be active at a time. The lock is released by the operating system when a run ends or is killed, so it never needs cleaning up.
 

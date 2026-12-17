@@ -168,13 +168,19 @@ function hasScript(dir, name) {
 
 const readManifest = (dir) => JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
 
-function commitMessage({ name, current, target, folder, risk, security, checks }) {
+/** The first line of the commit, and the title of the pull request. */
+export function updateTitle({ name, current, target, folder }) {
   const where = folder === "." ? "" : ` in ${folder}`;
+  return `Update ${name} from ${current ?? "an older version"} to ${target}${where}`;
+}
+
+function commitMessage(item) {
+  const { risk, security, checks } = item;
   const details = [
     `Risk: ${risk}`,
     security ? `Security fix: ${security}` : "",
     `Build: ${checks.build}`,
     `Tests: ${checks.test}`,
   ];
-  return [`Update ${name} from ${current ?? "an older version"} to ${target}${where}`, "-m", details.filter(Boolean).join("\n")];
+  return [updateTitle(item), "-m", details.filter(Boolean).join("\n")];
 }

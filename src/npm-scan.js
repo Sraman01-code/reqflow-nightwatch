@@ -40,16 +40,28 @@ export async function scanFolder(folder, dir, { exec, npmPath }) {
 function readAudit({ vulnerabilities = {} }, locked) {
   const fixes = [];
   const unfixable = [];
+  /** What is wrong with a package, also when that is only a problem in one of its dependencies. */
+  const advisoriesOf = (name, seen = new Set()) => {
+    if (seen.has(name)) return [];
+    seen.add(name);
+    return (vulnerabilities[name]?.via ?? []).flatMap((cause) =>
+      typeof cause === "string"
+        ? advisoriesOf(cause, seen)
+        : [{ severity: cause.severity, title: cause.title, url: cause.url }],
+    );
+  };
   for (const { name, severity, via, fixAvailable } of Object.values(vulnerabilities)) {
     if (!fixAvailable) {
       unfixable.push({ name, severity });
     } else if (fixAvailable === true) {
       // Only affected through another package, which has its own entry.
       if (via.every((cause) => typeof cause === "string")) continue;
-      fixes.push({ name, severity, current: locked(name) ?? null, target: null, major: false });
+      const advisories = advisoriesOf(name);
+      fixes.push({ name, severity, advisories, current: locked(name) ?? null, target: null, major: false });
     } else {
-      const { name: bumped, version, isSemVerMajor } = fixAvailable;
-      fixes.push({ name: bumped, severity, current: locked(bumped) ?? null, target: version, major: isSemVerMajor });
+      const { name: bumped, version: target, isSemVerMajor: major } = fixAvailable;
+      const advisories = advisoriesOf(name);
+      fixes.push({ name: bumped, severity, advisories, current: locked(bumped) ?? null, target, major });
     }
   }
   return { fixes, unfixable };

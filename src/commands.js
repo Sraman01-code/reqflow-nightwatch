@@ -7,10 +7,11 @@ const NODE_DIR = dirname(process.execPath);
 const DEFAULT_PATHS = {
   npm: join(NODE_DIR, "npm"), // the npm that ships with the running Node
   git: "/usr/bin/git",
+  gh: "/usr/bin/gh",
 };
 
 /**
- * Returns the absolute path to run `name` ("npm" or "git") with, or throws. `override` is config.json's `<name>Path`.
+ * Returns the absolute path to run `name` ("npm", "git" or "gh") with, or throws. `override` is config.json's `<name>Path`.
  * The errors name the setting but do not repeat its value: config values stay out of terminal output and logs.
  */
 export function resolveCommand(name, override) {

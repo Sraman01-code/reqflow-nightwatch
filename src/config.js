@@ -2,10 +2,14 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { resolveCommand } from "./commands.js";
 
-const DEFAULT_STEP_TIMEOUTS = { install: 15, build: 15, test: 30 };
+const DEFAULT_STEP_TIMEOUTS = { install: 15, build: 15, test: 30, gate: 20 };
 const MAX_TIMEOUT_MINUTES = 24 * 60;
 
 export const isGitUrl = (target) => /^(https?|ssh|git|file):\/\/|^[\w.-]+@[\w.-]+:/i.test(target);
+
+/** "owner/repo" for the URL of a GitHub repo, else undefined. */
+export const githubRepo = (target) =>
+  /^(?:https:\/\/|ssh:\/\/git@|git@)github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i.exec(target)?.[1];
 
 /** True for https://<token>@host/... and <user>:<password>@host. The user name in ssh://git@host is no secret. */
 function hasCredentials(target) {
@@ -25,7 +29,8 @@ function readJson(path) {
 
 /**
  * Reads and checks config.json. A relative `target` path is relative to the config file.
- * `npmPath` and `gitPath` are optional there, and always checked absolute paths in the result.
+ * `npmPath`, `gitPath` and `ghPath` are optional there, and checked absolute paths in the result.
+ * Only a GitHub target needs gh, so `ghPath` can be null for others.
  */
 export function loadConfig(path) {
   const config = readJson(path);
@@ -70,5 +75,6 @@ export function loadConfig(path) {
     dryRun,
     npmPath: resolveCommand("npm", config.npmPath),
     gitPath: resolveCommand("git", config.gitPath),
+    ghPath: githubRepo(target) || config.ghPath !== undefined ? resolveCommand("gh", config.ghPath) : null,
   };
 }

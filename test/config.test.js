@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { loadConfig } from "../src/config.js";
+import { githubRepo, loadConfig } from "../src/config.js";
 
 function setup(t) {
   const dir = mkdtempSync(join(tmpdir(), "nightwatch-"));
@@ -17,7 +17,7 @@ function setup(t) {
     const path = join(dir, "config.json");
     writeFileSync(
       path,
-      JSON.stringify({ target: ".", maxPullRequestsPerNight: 5, timeBudgetMinutes: 60, gitPath: executable, ...fields }),
+      JSON.stringify({ target: ".", maxPullRequestsPerNight: 5, timeBudgetMinutes: 60, gitPath: executable, ghPath: executable, ...fields }),
     );
     return loadConfig(path);
   };
@@ -31,7 +31,7 @@ test("npm defaults to the one next to the running Node", (t) => {
 
 test("step timeouts have defaults, can be set one by one, and are checked", (t) => {
   const { load } = setup(t);
-  assert.deepEqual(load({}).stepTimeoutMinutes, { install: 15, build: 15, test: 30 });
+  assert.deepEqual(load({}).stepTimeoutMinutes, { install: 15, build: 15, test: 30, gate: 20 });
   assert.equal(load({ stepTimeoutMinutes: { test: 45 } }).stepTimeoutMinutes.test, 45);
   assert.throws(() => load({ stepTimeoutMinutes: { test: 0 } }), /"stepTimeoutMinutes.test" must be above 0/);
   assert.throws(() => load({ stepTimeoutMinutes: { tset: 5 } }), /unknown step/);
@@ -72,9 +72,18 @@ test("npmPath and gitPath override the defaults", (t) => {
   assert.deepEqual([npmPath, gitPath], [executable, executable]);
 });
 
+test("githubRepo finds the repo in GitHub URLs only", () => {
+  for (const url of ["https://github.com/a/b.c", "https://github.com/a/b.c.git", "ssh://git@github.com/a/b.c", "git@github.com:a/b.c.git"]) {
+    assert.equal(githubRepo(url), "a/b.c");
+  }
+  for (const other of ["/home/me/b", "https://gitlab.com/a/b", "https://github.com.evil.example/a/b", "https://github.com/a/b/c"]) {
+    assert.equal(githubRepo(other), undefined);
+  }
+});
+
 test("a command path that is not absolute, or not an executable file, stops the run", (t) => {
   const { load, dir, notExecutable } = setup(t);
-  for (const setting of ["npmPath", "gitPath"]) {
+  for (const setting of ["npmPath", "gitPath", "ghPath"]) {
     for (const path of ["npm", "./npm", "", 5]) {
       assert.throws(() => load({ [setting]: path }), new RegExp(`"${setting}" must be an absolute path`));
     }

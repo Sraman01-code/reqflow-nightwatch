@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { parseArgs } from "node:util";
-import { loadConfig } from "./config.js";
+import { githubRepo, loadConfig } from "./config.js";
 import { runScout } from "./scout.js";
 
 const rootDir = join(import.meta.dirname, "..");
@@ -23,8 +23,9 @@ function insideRoot(file) {
   return path;
 }
 
-function outcome({ status, branch, reason }) {
+function outcome({ status, branch, reason, pr }) {
   if (status === "planned") return "";
+  if (status === "ready") return `ready for review: ${pr.url}`;
   return status === "fixed" ? `fixed: ${branch}` : `${status}: ${reason.split("\n")[0]}`;
 }
 
@@ -48,6 +49,7 @@ function printQueue(config, { runId, logPath, scans, items }) {
     for (const { name, severity } of unfixable) console.log(`No fix available: ${name} in ${folder} (${severity})`);
     for (const { command, message } of errors) console.log(`Check failed: ${command} in ${folder}: ${message}`);
   }
+  if (!githubRepo(config.target)) console.log("No pull requests: the target is not a GitHub URL.");
   if (!config.dryRun) console.log(`Branches are in: ${relative(process.cwd(), join(rootDir, "work", runId))}`);
   console.log(`Log: ${relative(process.cwd(), logPath)}`);
 

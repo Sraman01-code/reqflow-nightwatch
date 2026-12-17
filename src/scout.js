@@ -14,6 +14,7 @@ import {
   workflowRunStoreToolJournal,
 } from "@future-agi/omega-core";
 import { fixerSteps } from "./fixer.js";
+import { gatekeeperSteps } from "./gatekeeper.js";
 import { scanFolder } from "./npm-scan.js";
 import { createRunner, stopLeftover } from "./processes.js";
 import { buildQueue } from "./queue.js";
@@ -26,7 +27,7 @@ const RUN_ID = /^\d{4}-\d\d-\d\dT[\d-]+Z$/;
 const OUTPUT_TAIL = 2000; // characters of each command's output kept in the log
 
 /**
- * Scans the target and runs Fixer on each queue item, or continues the last run if it was killed.
+ * Scans the target and runs Fixer, then Gatekeeper on each queue item, or continues the last run if it was killed.
  * Every folder scan and every step of every item is its own Omega checkpoint, so a continued run
  * skips the finished ones. Only one run can be active at a time.
  */
@@ -116,6 +117,7 @@ function scoutWorkflow({ input: { startedAt, config }, log, repo, exec }) {
   });
 
   const fixer = fixerSteps({ config, repo, exec, log, deadline });
+  const gatekeeper = gatekeeperSteps({ config, repo, exec, log });
 
   return defineWorkflow({
     name: "scout",
@@ -123,7 +125,7 @@ function scoutWorkflow({ input: { startedAt, config }, log, repo, exec }) {
       toolStep("prepare", prepare),
       forEach("scan", [toolStep("scan_folder", scan)], "nodes.prepare.content"),
       toolStep("queue", queue, { arguments: { scans: "{{nodes.scan}}" } }),
-      forEach("items", chain(fixer), "nodes.queue.content"),
+      forEach("items", chain({ fixer, gatekeeper }), "nodes.queue.content"),
     ],
   });
 }
@@ -137,12 +139,15 @@ const step = (name, description, execute) =>
     execute,
   });
 
-/** Workflow steps that hand an item from one function of `work` to the next. */
-const chain = (work) =>
-  Object.entries(work).map(([name, run], i, all) => {
-    const item = i === 0 ? "{{input}}" : `{{nodes.${all[i - 1][0]}.content}}`;
-    return toolStep(name, step(`fixer_${name}`, `Fixer: ${name}`, (args) => run(args.item)), { arguments: { item } });
-  });
+/** Workflow steps that hand an item from one function to the next, through all agents' steps in order. */
+const chain = (agents) =>
+  Object.entries(agents)
+    .flatMap(([agent, steps]) => Object.entries(steps).map(([name, run]) => ({ agent, name, run })))
+    .map(({ agent, name, run }, i, all) => {
+      const item = i === 0 ? "{{input}}" : `{{nodes.${all[i - 1].name}.content}}`;
+      const work = step(`${agent}_${name}`, `${agent}: ${name}`, (args) => run(args.item));
+      return toolStep(name, work, { arguments: { item } });
+    });
 
 /** Runs `steps` in order for each list item, one item at a time. Omega saves a checkpoint after each step. */
 const forEach = (id, steps, inputFrom) => {

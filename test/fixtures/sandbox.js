@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -12,8 +12,9 @@ export const newer = (version) => ({ current: "1.0.0", wanted: version, latest: 
 /**
  * A temporary Nightwatch folder next to a target repo with `folders`, and a stand-in npm that behaves as
  * `npm` says (see fake-npm.mjs). Every package in `npm.outdated` is a dependency at 1.0.0.
+ * With `gh` the target counts as a GitHub repo, and a stand-in gh behaves as `gh` says (see fake-gh.mjs).
  */
-export function sandbox(t, npm, { folders = ["backend", "frontend"], changes = {} } = {}) {
+export function sandbox(t, npm, { folders = ["backend", "frontend"], changes = {}, gh } = {}) {
   const rootDir = mkdtempSync(join(tmpdir(), "nightwatch-"));
   const path = (...parts) => join(rootDir, ...parts);
   t.after(() => {
@@ -49,10 +50,12 @@ export function sandbox(t, npm, { folders = ["backend", "frontend"], changes = {
     folders: "auto",
     maxPullRequestsPerNight: 5,
     timeBudgetMinutes: 60,
-    stepTimeoutMinutes: { install: 1, build: 1, test: 1 },
+    stepTimeoutMinutes: { install: 1, build: 1, test: 1, gate: 1 },
     dryRun: false,
     npmPath,
     gitPath: GIT,
+    ghPath: null,
+    ...(gh && fakeGitHub(path, gh)),
     ...changes,
   };
   const command = (changed) => [
@@ -78,11 +81,39 @@ export function sandbox(t, npm, { folders = ["backend", "frontend"], changes = {
     start: (changed) => spawn(...command(changed)),
     runs: () => names("runs"),
     npmCalls: () => lines("npm-calls.txt"),
+    ghCalls: () => lines("gh-calls.txt"),
+    /** What each `git push` was asked to push. */
+    pushes: () => lines("git-pushes.txt"),
+    github: () => JSON.parse(readFileSync(path("github.json"), "utf8")),
     events: () => names("runs").flatMap((file) => lines(join("runs", file)).map((line) => JSON.parse(line))),
     /** The clone of the newest run, and the Nightwatch branches in it. */
     clone: () => path("work", names("work").at(-1)),
     branches: (dir) => git(dir, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/nightwatch/").split("\n").filter(Boolean),
   };
+}
+
+/** Config for a target on GitHub. git really runs, but reaches the local target under the GitHub URL. */
+function fakeGitHub(path, behaviour) {
+  const target = "https://github.com/test/target";
+  const gitPath = path("fake-git");
+  const killed = path("git-killed");
+  const kill = behaviour.killRun?.includes("push") ? `[ -e ${killed} ] || { : > ${killed}; kill -9 $PPID; }` : ":";
+  const script = `#!/bin/sh
+${GIT} -c "url.file://${path("target")}.insteadOf=${target}" "$@" || exit
+case " $* " in *" push "*)
+  for last; do :; done
+  echo "$last" >> ${path("git-pushes.txt")}
+  ${kill} ;;
+esac
+`;
+  writeFileSync(gitPath, script, { mode: 0o755 });
+
+  const ghPath = path("fake-gh.mjs");
+  const source = readFileSync(join(import.meta.dirname, "fake-gh.mjs"), "utf8");
+  writeFileSync(ghPath, `#!${process.execPath}\n${source}`, { mode: 0o755 });
+  writeFileSync(path("gh.json"), JSON.stringify(behaviour));
+  writeFileSync(path("github.json"), JSON.stringify({ prs: behaviour.prs ?? [], labels: ["green"] }));
+  return { target, gitPath, ghPath };
 }
 
 function stop(pid) {
