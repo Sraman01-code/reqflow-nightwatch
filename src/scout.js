@@ -181,7 +181,7 @@ async function cleanAbandonedRuns({ workDir, runId, openRepo, log }) {
 async function findUnfinishedRun(stateDir, config) {
   // Omega writes <runId>.json when a run ends. A killed run has only <runId>.json.checkpoints.jsonl.
   const runIds = new Set(readdirSync(stateDir).map((file) => file.split(".")[0]));
-  for (const runId of [...runIds].filter((id) => RUN_ID.test(id)).sort().reverse()) {
+  for (const runId of [...runIds].filter((id) => RUN_ID.test(id)).sort((a, b) => b.localeCompare(a))) {
     const [record] = await new FileWorkflowRunStore(join(stateDir, `${runId}.json`)).list();
     const input = record?.input.input;
     if (!input) continue;

@@ -38,13 +38,13 @@ npm run fix     # the real run, when config.json has "dryRun": false
 npm test
 ```
 
-Scout and Fixer are built so far. To use another config file, add `-- --config path/to/config.json`.
+Scout and Fixer are built so far. To use another config file, put it in this folder and add `-- --config <file>`.
 
 Settings are in `config.json`:
 
 | Key | Meaning |
 |---|---|
-| `target` | Repo path (relative to `config.json`) or git URL |
+| `target` | Repo path (relative to `config.json`) or git URL. A URL with a token or password in it is refused |
 | `folders` | `"auto"` for every folder with a `package.json`, or a list such as `["backend", "frontend"]` |
 | `maxPullRequestsPerNight` | Pull request limit (takes effect once Gatekeeper exists) |
 | `timeBudgetMinutes` | Items not started within this time are deferred |

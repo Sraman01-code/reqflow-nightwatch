@@ -9,15 +9,18 @@ const DEFAULT_PATHS = {
   git: "/usr/bin/git",
 };
 
-/** Returns the absolute path to run `name` ("npm" or "git") with, or throws. `override` is config.json's `<name>Path`. */
+/**
+ * Returns the absolute path to run `name` ("npm" or "git") with, or throws. `override` is config.json's `<name>Path`.
+ * The errors name the setting but do not repeat its value: config values stay out of terminal output and logs.
+ */
 export function resolveCommand(name, override) {
   const path = override ?? DEFAULT_PATHS[name];
   const setting = `"${name}Path"`;
   if (typeof path !== "string" || !isAbsolute(path)) {
-    throw new Error(`${setting} must be an absolute path, got ${JSON.stringify(path)}`);
+    throw new Error(`${setting} must be an absolute path`);
   }
   if (!isExecutableFile(path)) {
-    throw new Error(`${name} is not an executable file at ${path}. Set ${setting} to the absolute path of ${name}`);
+    throw new Error(`${setting} is not an executable file. Set it to the absolute path of ${name} (default: ${DEFAULT_PATHS[name]})`);
   }
   return path;
 }

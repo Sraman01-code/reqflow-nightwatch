@@ -5,20 +5,38 @@ import { resolveCommand } from "./commands.js";
 const DEFAULT_STEP_TIMEOUTS = { install: 15, build: 15, test: 30 };
 const MAX_TIMEOUT_MINUTES = 24 * 60;
 
-export const isGitUrl = (target) => /^(https?|ssh|git|file):\/\/|^[\w.-]+@[\w.-]+:/.test(target);
+export const isGitUrl = (target) => /^(https?|ssh|git|file):\/\/|^[\w.-]+@[\w.-]+:/i.test(target);
+
+/** True for https://<token>@host/... and <user>:<password>@host. The user name in ssh://git@host is no secret. */
+function hasCredentials(target) {
+  if (!URL.canParse(target)) return false;
+  const { protocol, username, password } = new URL(target);
+  return password !== "" || (username !== "" && protocol.startsWith("http"));
+}
+
+function readJson(path) {
+  const text = readFileSync(path, "utf8");
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`${path}: not valid JSON`); // the original message quotes the file's contents
+  }
+}
 
 /**
  * Reads and checks config.json. A relative `target` path is relative to the config file.
  * `npmPath` and `gitPath` are optional there, and always checked absolute paths in the result.
  */
 export function loadConfig(path) {
-  const config = JSON.parse(readFileSync(path, "utf8"));
+  const config = readJson(path);
   const { target, folders = "auto", maxPullRequestsPerNight, timeBudgetMinutes, dryRun = true } = config;
 
   const check = (ok, message) => {
     if (!ok) throw new Error(`${path}: ${message}`);
   };
   check(typeof target === "string" && target !== "", '"target" must be a repo path or git URL');
+  // The target ends up in the run log and in the clone's git config.
+  check(!hasCredentials(target), '"target" must not contain a token or password. Use your git login or a local path');
   check(
     folders === "auto" || (Array.isArray(folders) && folders.length > 0 && folders.every((f) => typeof f === "string")),
     '"folders" must be "auto" or a list of folder paths',
@@ -30,8 +48,13 @@ export function loadConfig(path) {
   check(Number.isFinite(timeBudgetMinutes) && timeBudgetMinutes > 0, '"timeBudgetMinutes" must be above 0');
   check(typeof dryRun === "boolean", '"dryRun" must be true or false');
   const stepTimeoutMinutes = { ...DEFAULT_STEP_TIMEOUTS, ...config.stepTimeoutMinutes };
-  for (const [step, minutes] of Object.entries(stepTimeoutMinutes)) {
-    check(step in DEFAULT_STEP_TIMEOUTS, `"stepTimeoutMinutes" has an unknown step "${step}"`);
+  const steps = Object.keys(DEFAULT_STEP_TIMEOUTS);
+  check(
+    Object.keys(stepTimeoutMinutes).length === steps.length,
+    `"stepTimeoutMinutes" has an unknown step. The steps are ${steps.join(", ")}`,
+  );
+  for (const step of steps) {
+    const minutes = stepTimeoutMinutes[step];
     check(
       Number.isFinite(minutes) && minutes > 0 && minutes <= MAX_TIMEOUT_MINUTES,
       `"stepTimeoutMinutes.${step}" must be above 0 and at most ${MAX_TIMEOUT_MINUTES}`,

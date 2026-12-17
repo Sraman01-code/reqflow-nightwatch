@@ -1,4 +1,5 @@
-import { join, relative, resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { join, relative, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { loadConfig } from "./config.js";
 import { runScout } from "./scout.js";
@@ -7,12 +8,19 @@ const rootDir = join(import.meta.dirname, "..");
 
 try {
   const { values } = parseArgs({ options: { "dry-run": { type: "boolean" }, config: { type: "string" } } });
-  const config = loadConfig(values.config ? resolve(values.config) : join(rootDir, "config.json"));
+  const config = loadConfig(values.config ? insideRoot(values.config) : join(rootDir, "config.json"));
   if (values["dry-run"]) config.dryRun = true;
   printQueue(config, await runScout({ config, rootDir }));
 } catch (error) {
   console.error(`Nightwatch failed: ${error.message}`);
   process.exitCode = 1;
+}
+
+/** The real path of a file in the Nightwatch folder. Refuses any other, also through `..` or a symlink. */
+function insideRoot(file) {
+  const path = realpathSync(file);
+  if (!path.startsWith(realpathSync(rootDir) + sep)) throw new Error("--config must be a file in the Nightwatch folder");
+  return path;
 }
 
 function outcome({ status, branch, reason }) {
@@ -22,7 +30,6 @@ function outcome({ status, branch, reason }) {
 
 function printQueue(config, { runId, logPath, scans, items }) {
   console.log(`Nightwatch ${runId}${config.dryRun ? " (dry run)" : ""}`);
-  console.log(`Target: ${config.target}`);
   console.log(`Folders: ${scans.map(({ folder }) => folder).join(", ")}\n`);
 
   const rows = items.map((item) => [

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -33,7 +34,36 @@ test("step timeouts have defaults, can be set one by one, and are checked", (t) 
   assert.deepEqual(load({}).stepTimeoutMinutes, { install: 15, build: 15, test: 30 });
   assert.equal(load({ stepTimeoutMinutes: { test: 45 } }).stepTimeoutMinutes.test, 45);
   assert.throws(() => load({ stepTimeoutMinutes: { test: 0 } }), /"stepTimeoutMinutes.test" must be above 0/);
-  assert.throws(() => load({ stepTimeoutMinutes: { tset: 5 } }), /unknown step "tset"/);
+  assert.throws(() => load({ stepTimeoutMinutes: { tset: 5 } }), /unknown step/);
+});
+
+test("a target with a token or password is refused, and the error does not repeat it", (t) => {
+  const { load } = setup(t);
+  for (const target of ["https://s3cret@github.com/a/b", "HTTPS://me:s3cret@github.com/a/b", "ssh://git:s3cret@host/a"]) {
+    assert.throws(() => load({ target }), ({ message }) => /must not contain a token/.test(message) && !message.includes("s3cret"));
+  }
+  for (const target of ["https://github.com/a/b.git", "ssh://git@github.com/a/b", "git@github.com:a/b.git"]) {
+    assert.equal(load({ target }).target, target);
+  }
+});
+
+test("an error about invalid JSON does not quote the file", (t) => {
+  const { dir } = setup(t);
+  const path = join(dir, "broken.json");
+  writeFileSync(path, "s3cret");
+  assert.throws(() => loadConfig(path), { message: `${path}: not valid JSON` });
+});
+
+test("--config only takes a file in the Nightwatch folder, also through a symlink", (t) => {
+  const { dir, notExecutable } = setup(t);
+  const link = join(dir, "link.json");
+  symlinkSync(notExecutable, link);
+  const cli = join(import.meta.dirname, "..", "src", "cli.js");
+  for (const file of [notExecutable, link]) {
+    const { status, stderr } = spawnSync(process.execPath, [cli, "--dry-run", "--config", file], { encoding: "utf8" });
+    assert.equal(status, 1);
+    assert.match(stderr, /--config must be a file in the Nightwatch folder/);
+  }
 });
 
 test("npmPath and gitPath override the defaults", (t) => {
@@ -49,7 +79,7 @@ test("a command path that is not absolute, or not an executable file, stops the 
       assert.throws(() => load({ [setting]: path }), new RegExp(`"${setting}" must be an absolute path`));
     }
     for (const path of [join(dir, "missing"), dir, notExecutable]) {
-      assert.throws(() => load({ [setting]: path }), /is not an executable file at/);
+      assert.throws(() => load({ [setting]: path }), new RegExp(`"${setting}" is not an executable file`));
     }
   }
 });
