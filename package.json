@@ -10,7 +10,8 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "scout": "node src/cli.js --dry-run",
+    "scout": "node --disable-warning=ExperimentalWarning src/cli.js --dry-run",
+    "fix": "node --disable-warning=ExperimentalWarning src/cli.js",
     "test": "node --test \"test/*.test.js\""
   },
   "dependencies": {

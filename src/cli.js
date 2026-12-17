@@ -1,20 +1,27 @@
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { loadConfig } from "./config.js";
 import { runScout } from "./scout.js";
 
 const rootDir = join(import.meta.dirname, "..");
 
 try {
-  const config = loadConfig(join(rootDir, "config.json"));
-  if (process.argv.includes("--dry-run")) config.dryRun = true;
+  const { values } = parseArgs({ options: { "dry-run": { type: "boolean" }, config: { type: "string" } } });
+  const config = loadConfig(values.config ? resolve(values.config) : join(rootDir, "config.json"));
+  if (values["dry-run"]) config.dryRun = true;
   printQueue(config, await runScout({ config, rootDir }));
 } catch (error) {
-  console.error(`Scout failed: ${error.message}`);
+  console.error(`Nightwatch failed: ${error.message}`);
   process.exitCode = 1;
 }
 
+function outcome({ status, branch, reason }) {
+  if (status === "planned") return "";
+  return status === "fixed" ? `fixed: ${branch}` : `${status}: ${reason.split("\n")[0]}`;
+}
+
 function printQueue(config, { runId, logPath, scans, items }) {
-  console.log(`Scout ${runId}${config.dryRun ? " (dry run)" : ""}`);
+  console.log(`Nightwatch ${runId}${config.dryRun ? " (dry run)" : ""}`);
   console.log(`Target: ${config.target}`);
   console.log(`Folders: ${scans.map(({ folder }) => folder).join(", ")}\n`);
 
@@ -24,7 +31,7 @@ function printQueue(config, { runId, logPath, scans, items }) {
     item.name,
     `${item.current ?? "?"} -> ${item.target ?? "newest in range"}`,
     item.security ? `security: ${item.security}` : "",
-    item.status === "queued" ? "" : `${item.status}: ${item.reason}`,
+    outcome(item),
   ]);
   const widths = rows[0]?.map((_, column) => Math.max(...rows.map((row) => row[column].length)));
   for (const row of rows) console.log(row.map((cell, i) => cell.padEnd(widths[i])).join("  ").trimEnd());
@@ -34,6 +41,7 @@ function printQueue(config, { runId, logPath, scans, items }) {
     for (const { name, severity } of unfixable) console.log(`No fix available: ${name} in ${folder} (${severity})`);
     for (const { command, message } of errors) console.log(`Check failed: ${command} in ${folder}: ${message}`);
   }
+  if (!config.dryRun) console.log(`Branches are in: ${relative(process.cwd(), join(rootDir, "work", runId))}`);
   console.log(`Log: ${relative(process.cwd(), logPath)}`);
 
   // An empty queue means nothing if the checks could not run.

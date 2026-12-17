@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { npmEnv } from "./commands.js";
@@ -6,10 +5,10 @@ import { npmEnv } from "./commands.js";
 const NPM_TIMEOUT_MS = 5 * 60_000;
 
 /** Runs both npm checks in one folder. A check that fails is reported in `errors`, never as "nothing found". */
-export async function scanFolder(folder, dir, npmPath) {
+export async function scanFolder(folder, dir, { exec, npmPath }) {
   const errors = [];
   const check = (command) =>
-    npmJson(npmPath, command, dir).catch((error) => {
+    npmJson(exec, npmPath, command, dir).catch((error) => {
       errors.push({ command: `npm ${command}`, message: error.message });
       return {};
     });
@@ -63,20 +62,18 @@ function lockedVersions(dir) {
 }
 
 /** Both commands exit 1 when they find something, so the JSON decides what is an error, not the exit code. */
-function npmJson(npmPath, command, cwd) {
-  return new Promise((resolve, reject) => {
-    const options = { cwd, env: npmEnv(), timeout: NPM_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 };
-    execFile(npmPath, [command, "--json"], options, (error, stdout, stderr) => {
-      let json;
-      try {
-        json = JSON.parse(stdout.trim() || (error ? "" : "{}"));
-      } catch {
-        return reject(new Error(stderr.trim().split("\n")[0] || error?.message || "npm printed invalid JSON"));
-      }
-      if (json.error?.summary !== undefined) {
-        return reject(new Error(json.error.summary || json.message || json.error.code || "npm failed"));
-      }
-      resolve(json);
-    });
-  });
+async function npmJson(exec, npmPath, command, cwd) {
+  const options = { cwd, env: npmEnv(), timeoutMs: NPM_TIMEOUT_MS };
+  const { exitCode, timedOut, stdout, output } = await exec(npmPath, [command, "--json"], options);
+  if (timedOut) throw new Error("timed out");
+  let json;
+  try {
+    json = JSON.parse(stdout.trim() || (exitCode === 0 ? "{}" : ""));
+  } catch {
+    throw new Error(output.trim().split("\n")[0] || `exited with ${exitCode} and printed no JSON`);
+  }
+  if (json.error?.summary !== undefined) {
+    throw new Error(json.error.summary || json.message || json.error.code || "npm failed");
+  }
+  return json;
 }

@@ -1,22 +1,17 @@
-import { execFile } from "node:child_process";
-import { existsSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { promisify } from "node:util";
 import { isGitUrl } from "./config.js";
 
-const run = promisify(execFile);
-
-/** Returns the repo's local path, cloning it into `cloneDir` first when the target is a git URL. */
-export async function prepareRepo(target, cloneDir, gitPath) {
-  if (!isGitUrl(target)) {
-    if (!existsSync(target)) throw new Error(`Target repo not found: ${target}`);
-    return target;
-  }
-  rmSync(cloneDir, { recursive: true, force: true }); // left half-done by a killed run
-  await run(gitPath, ["clone", "--depth", "1", "--", target, cloneDir], {
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, // fail instead of waiting for a password all night
-  });
-  return cloneDir;
+/**
+ * Returns the folder to scan. A dry run reads a local target in place. Otherwise the target is cloned
+ * into `repo`, so Fixer updates the very commit Scout scanned and never touches the target itself.
+ */
+export async function prepareRepo({ target, dryRun }, repo) {
+  const isLocal = !isGitUrl(target);
+  if (isLocal && !existsSync(target)) throw new Error(`Target repo not found: ${target}`);
+  if (isLocal && dryRun) return target;
+  await repo.clone(target);
+  return repo.dir;
 }
 
 /** The package folders to scan, relative to the repo ("." is the root). */
@@ -34,6 +29,7 @@ function discover(repoDir, dir) {
   const here = existsSync(join(dir, "package.json")) ? [relative(repoDir, dir) || "."] : [];
   const below = readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && entry.name !== "node_modules" && !entry.name.startsWith("."))
+    .filter((entry) => !existsSync(join(dir, entry.name, ".git"))) // another repo, such as a clone in work/
     .flatMap((entry) => discover(repoDir, join(dir, entry.name)));
   return [...here, ...below];
 }

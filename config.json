@@ -3,5 +3,6 @@
   "folders": "auto",
   "maxPullRequestsPerNight": 5,
   "timeBudgetMinutes": 480,
+  "stepTimeoutMinutes": { "install": 15, "build": 15, "test": 30 },
   "dryRun": true
 }

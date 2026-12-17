@@ -2,6 +2,9 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { resolveCommand } from "./commands.js";
 
+const DEFAULT_STEP_TIMEOUTS = { install: 15, build: 15, test: 30 };
+const MAX_TIMEOUT_MINUTES = 24 * 60;
+
 export const isGitUrl = (target) => /^(https?|ssh|git|file):\/\/|^[\w.-]+@[\w.-]+:/.test(target);
 
 /**
@@ -26,12 +29,21 @@ export function loadConfig(path) {
   );
   check(Number.isFinite(timeBudgetMinutes) && timeBudgetMinutes > 0, '"timeBudgetMinutes" must be above 0');
   check(typeof dryRun === "boolean", '"dryRun" must be true or false');
+  const stepTimeoutMinutes = { ...DEFAULT_STEP_TIMEOUTS, ...config.stepTimeoutMinutes };
+  for (const [step, minutes] of Object.entries(stepTimeoutMinutes)) {
+    check(step in DEFAULT_STEP_TIMEOUTS, `"stepTimeoutMinutes" has an unknown step "${step}"`);
+    check(
+      Number.isFinite(minutes) && minutes > 0 && minutes <= MAX_TIMEOUT_MINUTES,
+      `"stepTimeoutMinutes.${step}" must be above 0 and at most ${MAX_TIMEOUT_MINUTES}`,
+    );
+  }
 
   return {
     target: isGitUrl(target) ? target : resolve(dirname(path), target),
     folders,
     maxPullRequestsPerNight,
     timeBudgetMinutes,
+    stepTimeoutMinutes,
     dryRun,
     npmPath: resolveCommand("npm", config.npmPath),
     gitPath: resolveCommand("git", config.gitPath),

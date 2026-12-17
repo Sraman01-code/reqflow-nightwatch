@@ -28,6 +28,14 @@ test("npm defaults to the one next to the running Node", (t) => {
   assert.equal(load({}).npmPath, join(dirname(process.execPath), "npm"));
 });
 
+test("step timeouts have defaults, can be set one by one, and are checked", (t) => {
+  const { load } = setup(t);
+  assert.deepEqual(load({}).stepTimeoutMinutes, { install: 15, build: 15, test: 30 });
+  assert.equal(load({ stepTimeoutMinutes: { test: 45 } }).stepTimeoutMinutes.test, 45);
+  assert.throws(() => load({ stepTimeoutMinutes: { test: 0 } }), /"stepTimeoutMinutes.test" must be above 0/);
+  assert.throws(() => load({ stepTimeoutMinutes: { tset: 5 } }), /unknown step "tset"/);
+});
+
 test("npmPath and gitPath override the defaults", (t) => {
   const { load, executable } = setup(t);
   const { npmPath, gitPath } = load({ npmPath: executable });

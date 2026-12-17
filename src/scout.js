@@ -1,5 +1,5 @@
-import { mkdirSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   createOmega,
@@ -10,31 +10,68 @@ import {
   tool,
   toolStep,
   WORKFLOW_CHECKPOINT_RUNNING_METADATA_KEY as STILL_RUNNING,
+  workflowEdge,
   workflowRunStoreToolJournal,
 } from "@future-agi/omega-core";
+import { fixerSteps } from "./fixer.js";
 import { scanFolder } from "./npm-scan.js";
+import { createRunner, stopLeftover } from "./processes.js";
 import { buildQueue } from "./queue.js";
 import { createRunLog } from "./run-log.js";
+import { acquireRunLock } from "./run-lock.js";
 import { findPackageFolders, prepareRepo } from "./target.js";
+import { workRepo } from "./work-repo.js";
+
+const RUN_ID = /^\d{4}-\d\d-\d\dT[\d-]+Z$/;
+const OUTPUT_TAIL = 2000; // characters of each command's output kept in the log
 
 /**
- * Runs Scout, or continues the last run if it was killed. Every folder scan and every queue item is
- * its own Omega checkpoint, so a continued run skips the finished ones.
- * `handleItem(item)` does the work for one queue item. Scout only lists items, so its default does nothing.
+ * Scans the target and runs Fixer on each queue item, or continues the last run if it was killed.
+ * Every folder scan and every step of every item is its own Omega checkpoint, so a continued run
+ * skips the finished ones. Only one run can be active at a time.
  */
-export async function runScout({ config, rootDir, handleItem = async () => {} }) {
+export async function runScout({ config, rootDir }) {
   const stateDir = join(rootDir, ".omega", "scout");
   mkdirSync(stateDir, { recursive: true });
+  const releaseLock = acquireRunLock(join(stateDir, "run.lock"));
+  try {
+    return await runLocked({ config, rootDir, stateDir });
+  } finally {
+    releaseLock();
+  }
+}
+
+async function runLocked({ config, rootDir, stateDir }) {
+  const pidFile = join(stateDir, "child.json");
+  const stoppedLeftover = await stopLeftover(pidFile);
 
   const unfinished = await findUnfinishedRun(stateDir, config);
   const input = unfinished ?? { runId: new Date().toISOString().replace(/[:.]/g, "-"), startedAt: Date.now(), config };
   const { runId } = input;
   const log = createRunLog(join(rootDir, "runs"), runId);
   log(unfinished ? "run.resumed" : "run.started", { config });
+  if (stoppedLeftover) log("leftover.stopped");
+
+  const run = createRunner(pidFile);
+  const exec = async (path, args, options) => {
+    const { output, stdout, ...result } = await run(path, args, options);
+    const command = [basename(path), ...(options.shownArgs ?? args)].join(" ");
+    log("command", { command, cwd: options.cwd, ...result, output: output.slice(-OUTPUT_TAIL) });
+    return { ...result, output, stdout };
+  };
+  const workDir = join(rootDir, "work");
+  const openRepo = (id) => workRepo({ dir: join(workDir, id), gitPath: config.gitPath, exec });
+  const repo = openRepo(runId);
+  repo.removeGitLocks();
+  if (!config.dryRun) await cleanAbandonedRuns({ workDir, runId, openRepo, log });
 
   const store = new FileWorkflowRunStore(join(stateDir, `${runId}.json`));
   const app = createOmega({ journal: workflowRunStoreToolJournal(store, runId) });
-  const workflow = scoutWorkflow({ input, log, handleItem, cloneDir: join(stateDir, "repos", runId) });
+  return await runWorkflow({ app, store, input, log, workflow: scoutWorkflow({ input, log, repo, exec }) });
+}
+
+async function runWorkflow({ app, store, input, log, workflow }) {
+  const { runId } = input;
   const run = await app.runWorkflow(workflow, input, {
     threadId: runId,
     checkpointer: createWorkflowCheckpointer({ store }),
@@ -54,11 +91,11 @@ export async function runScout({ config, rootDir, handleItem = async () => {} })
   return result;
 }
 
-function scoutWorkflow({ input: { startedAt, config }, log, handleItem, cloneDir }) {
+function scoutWorkflow({ input: { startedAt, config }, log, repo, exec }) {
   const deadline = startedAt + config.timeBudgetMinutes * 60_000;
 
   const prepare = step("prepare", "Get the target repo and list its package folders", async () => {
-    const repoDir = await prepareRepo(config.target, cloneDir, config.gitPath);
+    const repoDir = await prepareRepo(config, repo);
     const folders = findPackageFolders(repoDir, config.folders);
     if (folders.length === 0) throw new Error(`No package.json found in ${config.target}`);
     log("target.ready", { repoDir, folders });
@@ -66,7 +103,7 @@ function scoutWorkflow({ input: { startedAt, config }, log, handleItem, cloneDir
   });
 
   const scan = step("scan_folder", "Run npm outdated and npm audit in one folder", async ({ folder, dir }) => {
-    const result = await scanFolder(folder, dir, config.npmPath);
+    const result = await scanFolder(folder, dir, { exec, npmPath: config.npmPath });
     const { outdated, fixes, unfixable, errors } = result;
     log("folder.scanned", { folder, outdated: outdated.length, fixes: fixes.length, unfixable, errors });
     return result;
@@ -78,26 +115,15 @@ function scoutWorkflow({ input: { startedAt, config }, log, handleItem, cloneDir
     return items;
   });
 
-  // Never throws: a failed Omega run starts over instead of resuming, so a bad item is recorded and skipped.
-  const process = step("process_item", "Handle one queue item", async ({ callId, ...item }) => {
-    let outcome = { status: "deferred", reason: "time budget used up" };
-    if (Date.now() < deadline) {
-      outcome = await handleItem(item).then(
-        () => ({ status: "queued" }),
-        (error) => ({ status: "failed", reason: error.message }),
-      );
-    }
-    log(`item.${outcome.status}`, { ...item, ...outcome });
-    return { ...item, ...outcome };
-  });
+  const fixer = fixerSteps({ config, repo, exec, log, deadline });
 
   return defineWorkflow({
     name: "scout",
     steps: [
       toolStep("prepare", prepare),
-      forEach("scan", scan, "nodes.prepare.content"),
+      forEach("scan", [toolStep("scan_folder", scan)], "nodes.prepare.content"),
       toolStep("queue", queue, { arguments: { scans: "{{nodes.scan}}" } }),
-      forEach("items", process, "nodes.queue.content"),
+      forEach("items", chain(fixer), "nodes.queue.content"),
     ],
   });
 }
@@ -107,29 +133,64 @@ const step = (name, description, execute) =>
     name,
     description,
     inputSchema: { type: "object" },
-    annotations: { readOnly: true, idempotent: true }, // lets Omega re-run a step that was cut off
+    annotations: { idempotent: true }, // lets Omega re-run a step that was cut off
     execute,
   });
 
-/** Runs `work` once per list item, one at a time. Omega saves a checkpoint after each. */
-const forEach = (id, work, inputFrom) =>
-  mapStep(id, defineWorkflow({ name: `${id}-one`, steps: [toolStep("work", work)], edges: [] }), {
-    inputFrom,
-    outputFrom: "nodes.work.content",
-    maxConcurrency: 1,
+/** Workflow steps that hand an item from one function of `work` to the next. */
+const chain = (work) =>
+  Object.entries(work).map(([name, run], i, all) => {
+    const item = i === 0 ? "{{input}}" : `{{nodes.${all[i - 1][0]}.content}}`;
+    return toolStep(name, step(`fixer_${name}`, `Fixer: ${name}`, (args) => run(args.item)), { arguments: { item } });
   });
 
-/** The input of the newest run, if it was killed, used the same config and still has time left. */
+/** Runs `steps` in order for each list item, one item at a time. Omega saves a checkpoint after each step. */
+const forEach = (id, steps, inputFrom) => {
+  const ids = steps.map(({ node }) => node.id);
+  const edges = ids.slice(1).map((next, i) => workflowEdge(ids[i], next));
+  return mapStep(id, defineWorkflow({ name: `${id}-one`, steps, edges }), {
+    inputFrom,
+    outputFrom: `nodes.${ids.at(-1)}.content`,
+    maxConcurrency: 1,
+  });
+};
+
+/** A killed run that is not continued can leave an update half done. Its finished branches stay. */
+async function cleanAbandonedRuns({ workDir, runId, openRepo, log }) {
+  if (!existsSync(workDir)) return;
+  for (const id of readdirSync(workDir).filter((name) => RUN_ID.test(name) && name !== runId)) {
+    const repo = openRepo(id);
+    try {
+      repo.removeGitLocks();
+      if (await repo.isComplete()) {
+        const deleted = await repo.reset();
+        if (deleted.length > 0) log("branch.deleted", { abandonedRun: id, branches: deleted });
+      } else {
+        rmSync(repo.dir, { recursive: true, force: true });
+      }
+    } catch (error) {
+      log("cleanup.failed", { abandonedRun: id, error: error.message });
+    }
+  }
+}
+
+/**
+ * The input of the newest run with this config, if it was killed and still has time left.
+ * Dry runs in between do not count. A real run with another config does: it cleaned up the killed one's work.
+ */
 async function findUnfinishedRun(stateDir, config) {
   // Omega writes <runId>.json when a run ends. A killed run has only <runId>.json.checkpoints.jsonl.
-  const newest = readdirSync(stateDir)
-    .flatMap((file) => /^[\dTZ-]+(?=\.json)/.exec(file) ?? [])
-    .sort()
-    .at(-1);
-  if (!newest) return undefined;
-  const [record] = await new FileWorkflowRunStore(join(stateDir, `${newest}.json`)).list("failed");
-  if (!record?.metadata?.[STILL_RUNNING]) return undefined;
-  const { input } = record.input;
-  const timeLeft = input.startedAt + config.timeBudgetMinutes * 60_000 > Date.now();
-  return timeLeft && isDeepStrictEqual(input.config, config) ? input : undefined;
+  const runIds = new Set(readdirSync(stateDir).map((file) => file.split(".")[0]));
+  for (const runId of [...runIds].filter((id) => RUN_ID.test(id)).sort().reverse()) {
+    const [record] = await new FileWorkflowRunStore(join(stateDir, `${runId}.json`)).list();
+    const input = record?.input.input;
+    if (!input) continue;
+    if (!isDeepStrictEqual(input.config, config)) {
+      if (input.config.dryRun) continue;
+      return undefined;
+    }
+    const timeLeft = input.startedAt + config.timeBudgetMinutes * 60_000 > Date.now();
+    return timeLeft && record.status === "failed" && record.metadata?.[STILL_RUNNING] ? input : undefined;
+  }
+  return undefined;
 }
