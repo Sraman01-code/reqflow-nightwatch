@@ -7,13 +7,13 @@ import { isGitUrl } from "./config.js";
 const run = promisify(execFile);
 
 /** Returns the repo's local path, cloning it into `cloneDir` first when the target is a git URL. */
-export async function prepareRepo(target, cloneDir) {
+export async function prepareRepo(target, cloneDir, gitPath) {
   if (!isGitUrl(target)) {
     if (!existsSync(target)) throw new Error(`Target repo not found: ${target}`);
     return target;
   }
   rmSync(cloneDir, { recursive: true, force: true }); // left half-done by a killed run
-  await run("git", ["clone", "--depth", "1", "--", target, cloneDir], {
+  await run(gitPath, ["clone", "--depth", "1", "--", target, cloneDir], {
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, // fail instead of waiting for a password all night
   });
   return cloneDir;

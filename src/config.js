@@ -1,9 +1,13 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { resolveCommand } from "./commands.js";
 
 export const isGitUrl = (target) => /^(https?|ssh|git|file):\/\/|^[\w.-]+@[\w.-]+:/.test(target);
 
-/** Reads and checks config.json. A relative `target` path is relative to the config file. */
+/**
+ * Reads and checks config.json. A relative `target` path is relative to the config file.
+ * `npmPath` and `gitPath` are optional there, and always checked absolute paths in the result.
+ */
 export function loadConfig(path) {
   const config = JSON.parse(readFileSync(path, "utf8"));
   const { target, folders = "auto", maxPullRequestsPerNight, timeBudgetMinutes, dryRun = true } = config;
@@ -29,5 +33,7 @@ export function loadConfig(path) {
     maxPullRequestsPerNight,
     timeBudgetMinutes,
     dryRun,
+    npmPath: resolveCommand("npm", config.npmPath),
+    gitPath: resolveCommand("git", config.gitPath),
   };
 }

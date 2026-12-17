@@ -58,7 +58,7 @@ function scoutWorkflow({ input: { startedAt, config }, log, handleItem, cloneDir
   const deadline = startedAt + config.timeBudgetMinutes * 60_000;
 
   const prepare = step("prepare", "Get the target repo and list its package folders", async () => {
-    const repoDir = await prepareRepo(config.target, cloneDir);
+    const repoDir = await prepareRepo(config.target, cloneDir, config.gitPath);
     const folders = findPackageFolders(repoDir, config.folders);
     if (folders.length === 0) throw new Error(`No package.json found in ${config.target}`);
     log("target.ready", { repoDir, folders });
@@ -66,7 +66,7 @@ function scoutWorkflow({ input: { startedAt, config }, log, handleItem, cloneDir
   });
 
   const scan = step("scan_folder", "Run npm outdated and npm audit in one folder", async ({ folder, dir }) => {
-    const result = await scanFolder(folder, dir);
+    const result = await scanFolder(folder, dir, config.npmPath);
     const { outdated, fixes, unfixable, errors } = result;
     log("folder.scanned", { folder, outdated: outdated.length, fixes: fixes.length, unfixable, errors });
     return result;

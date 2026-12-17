@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
 
 const FIXTURE = join(import.meta.dirname, "fixtures", "run-scout.js");
@@ -16,8 +16,7 @@ function setup(t, npmOutput) {
     mkdirSync(join(target, folder), { recursive: true });
     writeFileSync(join(target, folder, "package.json"), "{}");
   }
-  const bin = join(rootDir, "bin");
-  mkdirSync(bin);
+  const npmPath = join(rootDir, "fake-npm");
   const script = [
     "#!/usr/bin/env node",
     'const { appendFileSync } = require("node:fs");',
@@ -26,9 +25,10 @@ function setup(t, npmOutput) {
     `console.log(JSON.stringify(${JSON.stringify(npmOutput)}[process.argv[2]][folder] ?? {}));`,
     "process.exitCode = 1;",
   ];
-  writeFileSync(join(bin, "npm"), script.join("\n"), { mode: 0o755 });
+  writeFileSync(npmPath, script.join("\n"), { mode: 0o755 });
 
-  const config = { target, folders: "auto", maxPullRequestsPerNight: 5, timeBudgetMinutes: 60, dryRun: true };
+  const limits = { maxPullRequestsPerNight: 5, timeBudgetMinutes: 60 };
+  const config = { target, folders: "auto", ...limits, dryRun: true, npmPath, gitPath: "/usr/bin/git" };
   const lines = (file) => readFileSync(join(rootDir, file), "utf8").trim().split("\n");
   return {
     lines,
@@ -36,7 +36,8 @@ function setup(t, npmOutput) {
     scout: (dieOn = "", changes = {}) =>
       spawnSync(process.execPath, [FIXTURE, rootDir, JSON.stringify({ ...config, ...changes }), dieOn], {
         encoding: "utf8",
-        env: { ...process.env, PATH: bin + delimiter + process.env.PATH, OMEGA_HOME: join(rootDir, "omega-home") },
+        // Nothing is on PATH, so a command run by its bare name fails.
+        env: { ...process.env, PATH: join(rootDir, "empty"), OMEGA_HOME: join(rootDir, "omega-home") },
       }),
   };
 }

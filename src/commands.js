@@ -1,0 +1,35 @@
+import { accessSync, constants, statSync } from "node:fs";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
+
+const NODE_DIR = dirname(process.execPath);
+
+/** Used when config.json names no path. Commands are never looked up on PATH, which could run a planted file. */
+const DEFAULT_PATHS = {
+  npm: join(NODE_DIR, "npm"), // the npm that ships with the running Node
+  git: "/usr/bin/git",
+};
+
+/** Returns the absolute path to run `name` ("npm" or "git") with, or throws. `override` is config.json's `<name>Path`. */
+export function resolveCommand(name, override) {
+  const path = override ?? DEFAULT_PATHS[name];
+  const setting = `"${name}Path"`;
+  if (typeof path !== "string" || !isAbsolute(path)) {
+    throw new Error(`${setting} must be an absolute path, got ${JSON.stringify(path)}`);
+  }
+  if (!isExecutableFile(path)) {
+    throw new Error(`${name} is not an executable file at ${path}. Set ${setting} to the absolute path of ${name}`);
+  }
+  return path;
+}
+
+/** npm is a script that starts with `#!/usr/bin/env node`, so this makes that find the running Node first. */
+export const npmEnv = () => ({ ...process.env, PATH: [NODE_DIR, process.env.PATH].filter(Boolean).join(delimiter) });
+
+function isExecutableFile(path) {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}

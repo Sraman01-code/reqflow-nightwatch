@@ -46,6 +46,10 @@ Only Scout is built so far. Settings are in `config.json`:
 | `maxPullRequestsPerNight` | Pull request limit (takes effect once Gatekeeper exists) |
 | `timeBudgetMinutes` | Items not started within this time are deferred |
 | `dryRun` | Look, but change nothing. `npm run scout` always sets this |
+| `npmPath` | Optional absolute path to npm. Default: the npm next to the running Node |
+| `gitPath` | Optional absolute path to git. Default: `/usr/bin/git` |
+
+Commands are never looked up on `PATH`. If npm or git is not at its path, the run stops with an error.
 
 Risk levels: **green** is a patch, **yellow** a minor, **red** a major (including security fixes that need one).
 

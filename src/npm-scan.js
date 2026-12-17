@@ -1,14 +1,15 @@
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { npmEnv } from "./commands.js";
 
 const NPM_TIMEOUT_MS = 5 * 60_000;
 
 /** Runs both npm checks in one folder. A check that fails is reported in `errors`, never as "nothing found". */
-export async function scanFolder(folder, dir) {
+export async function scanFolder(folder, dir, npmPath) {
   const errors = [];
   const check = (command) =>
-    npmJson(command, dir).catch((error) => {
+    npmJson(npmPath, command, dir).catch((error) => {
       errors.push({ command: `npm ${command}`, message: error.message });
       return {};
     });
@@ -62,10 +63,10 @@ function lockedVersions(dir) {
 }
 
 /** Both commands exit 1 when they find something, so the JSON decides what is an error, not the exit code. */
-function npmJson(command, cwd) {
+function npmJson(npmPath, command, cwd) {
   return new Promise((resolve, reject) => {
-    const options = { cwd, timeout: NPM_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 };
-    execFile("npm", [command, "--json"], options, (error, stdout, stderr) => {
+    const options = { cwd, env: npmEnv(), timeout: NPM_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 };
+    execFile(npmPath, [command, "--json"], options, (error, stdout, stderr) => {
       let json;
       try {
         json = JSON.parse(stdout.trim() || (error ? "" : "{}"));
