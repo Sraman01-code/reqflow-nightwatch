@@ -8,5 +8,14 @@
   "author": "Sraman Nandi",
   "engines": {
     "node": ">=22.18"
+  },
+  "scripts": {
+    "scout": "node src/cli.js --dry-run",
+    "test": "node --test \"test/*.test.js\""
+  },
+  "dependencies": {
+    "@future-agi/omega-core": "^1.5.0",
+    "@future-agi/omega-memory": "^1.5.0",
+    "@future-agi/omega-sdk": "^1.5.0"
   }
 }

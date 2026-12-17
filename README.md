@@ -29,7 +29,27 @@ ReqFlow has three parts (backend, frontend, desktop), each with its own `package
 
 ## Run it
 
-_Coming soon._ Requires Node.js 22.18+.
+Requires Node.js 22.18+.
+
+```sh
+npm install
+npm run scout   # dry run: scan the target and print the work queue
+npm test
+```
+
+Only Scout is built so far. Settings are in `config.json`:
+
+| Key | Meaning |
+|---|---|
+| `target` | Repo path (relative to `config.json`) or git URL |
+| `folders` | `"auto"` for every folder with a `package.json`, or a list such as `["backend", "frontend"]` |
+| `maxPullRequestsPerNight` | Pull request limit (takes effect once Gatekeeper exists) |
+| `timeBudgetMinutes` | Items not started within this time are deferred |
+| `dryRun` | Look, but change nothing. `npm run scout` always sets this |
+
+Risk levels: **green** is a patch, **yellow** a minor, **red** a major (including security fixes that need one).
+
+If a run is killed, run the same command again: it continues from the last Omega checkpoint, as long as the config is unchanged and the time budget has not run out.
 
 ## Other AI tools used
 

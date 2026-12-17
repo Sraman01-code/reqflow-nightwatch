@@ -1,0 +1,7 @@
+{
+  "target": ".",
+  "folders": "auto",
+  "maxPullRequestsPerNight": 5,
+  "timeBudgetMinutes": 480,
+  "dryRun": true
+}
