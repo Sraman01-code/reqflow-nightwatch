@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { parseArgs } from "node:util";
-import { forTarget, githubRepo, loadConfig, repoName } from "./config.js";
+import { forTarget, githubRepo, loadConfig, repoName, TESTS_ONLY } from "./config.js";
 import { runNight } from "./night.js";
 import { reportFromLog } from "./report.js";
 import { runScout } from "./scout.js";
@@ -73,6 +73,7 @@ function printReport({ markdown, html }) {
 function outcome({ status, branch, reason, pr }) {
   if (status === "planned") return "";
   if (status === "ready") return `ready for review: ${pr.url}`;
+  if (status === "draft") return `draft, no SonarQube check ran: ${pr.url}`;
   return status === "fixed" ? `fixed: ${branch}` : `${status}: ${reason.split("\n")[0]}`;
 }
 
@@ -97,6 +98,8 @@ function printQueue(config, { runId, logPath, scans, items, report }) {
     for (const { command, message } of errors) console.log(`Check failed: ${command} in ${folder}: ${message}`);
   }
   if (!githubRepo(config.target)) console.log("No pull requests: the target is not a GitHub URL.");
+  else if (config.gate === TESTS_ONLY) console.log("Gate: tests-only. Pull requests stay drafts, no SonarQube check runs.");
+  else console.log("Gate: sonarcloud");
   if (!config.dryRun) console.log(`Branches are in: ${relative(process.cwd(), join(rootDir, "work", runId))}`);
   console.log(`Log: ${relative(process.cwd(), logPath)}`);
   if (report) printReport(report);

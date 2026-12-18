@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { githubRepo, loadConfig } from "../src/config.js";
+import { forTarget, githubRepo, loadConfig } from "../src/config.js";
 
 function setup(t) {
   const dir = mkdtempSync(join(tmpdir(), "nightwatch-"));
@@ -63,6 +63,23 @@ test("targets takes a list, and target still takes one", (t) => {
   assert.throws(() => load({ target: undefined, targets: [] }), /"targets" must be a list/);
   assert.throws(() => load({ target: undefined, targets: [list[0], "https://github.com/A/b.git"] }), /the same repo twice/);
   assert.throws(() => load({ target: undefined, targets: ["https://s3cret@github.com/a/b"] }), /must not contain a token/);
+});
+
+test("each target can have a gate mode", (t) => {
+  const { load } = setup(t);
+  const [a, b] = ["https://github.com/o/a", "https://github.com/o/b"];
+  const config = load({ target: undefined, targets: [a, { target: b, gate: "tests-only" }] });
+  assert.deepEqual(config.targets, [a, b]);
+  assert.deepEqual([a, b].map((target) => forTarget(config, target).gate), ["sonarcloud", "tests-only"]);
+  const single = load({ target: a, gate: "tests-only" });
+  assert.equal(forTarget(single, a).gate, "tests-only");
+
+  for (const gate of ["none", "", null, true]) {
+    assert.throws(() => load({ target: undefined, targets: [{ target: a, gate }] }), /"gate" must be one of: sonarcloud, tests-only/);
+  }
+  assert.throws(() => load({ target: undefined, targets: [{ target: a, gates: "tests-only" }] }), /nothing else/, "a typo is not ignored");
+  for (const entry of [null, 5]) assert.throws(() => load({ target: undefined, targets: [entry] }), /nothing else/);
+  assert.throws(() => load({ target: undefined, targets: [a], gate: "tests-only" }), /set "gate" in each target/);
 });
 
 test("the night has default times, and they are checked", (t) => {

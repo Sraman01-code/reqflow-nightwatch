@@ -150,6 +150,60 @@ test("a branch with someone else's commit is not overwritten or deleted", (t) =>
   assert.deepEqual(box.github().prs, []);
 });
 
+const TESTS_ONLY = { changes: { gate: "tests-only" } };
+
+test("a tests-only pull request stays a labelled draft that says no SonarQube check ran", (t) => {
+  const box = sandbox(t, { outdated: { backend: { a: newer("1.0.1"), major: newer("2.0.0") } } }, { gh: {}, ...TESTS_ONLY });
+  const { items } = resultOf(box.run());
+  assert.deepEqual(outcomes({ items }), ["a draft", "major held"]);
+  const [pr, ...others] = box.github().prs;
+  assert.deepEqual(others, []);
+  assert.deepEqual([pr.state, pr.isDraft], ["OPEN", true]);
+  assert.deepEqual(pr.labels.map(({ name }) => name), ["nightwatch", "no-sonar-gate", "green"]);
+  assert.match(pr.body, /^> \[!WARNING\]\n> \*\*No SonarQube check ran on this pull request\.\*\*/);
+  assert.ok(pr.body.includes("| SonarQube | **not checked** |"));
+  assert.deepEqual([count(box.ghCalls(), "pr ready"), count(box.ghCalls(), "api")], [0, 0], "SonarQube Cloud is not even asked");
+
+  const first = box.report().markdown;
+  for (const text of [
+    "**0 pull requests ready for review, 1 draft without a SonarQube check, 0 updates refused",
+    "a 1.0.0 to 1.0.1 passed its tests and is a draft pull request. No SonarQube check ran.",
+    "| green | Tests passed, no SonarQube check ran. Stays a draft | None |",
+    "`a` 1.0.0 to 1.0.1 in backend. No SonarQube check ran on it",
+    "| No SonarQube check for | https://github.com/test/target |",
+  ]) {
+    assert.ok(first.includes(text), `${text} is in:\n${first}`);
+  }
+
+  // The next night leaves it alone and still says so.
+  assert.deepEqual(outcomes(resultOf(box.run())), ["a already-open", "major held"]);
+  const second = box.report().markdown;
+  assert.ok(second.includes("| green | No SonarQube check ran | None |"), second);
+  assert.ok(second.includes("a 1.0.0 to 1.0.1 still waits for review since an earlier run. No SonarQube check ran."));
+  assert.deepEqual([box.github().prs.length, box.github().prs[0].isDraft], [1, true]);
+  assert.deepEqual([count(box.ghCalls(), "pr ready"), count(box.ghCalls(), "api")], [0, 0]);
+});
+
+for (const command of ["pr create", "pr edit"]) {
+  test(`a tests-only run killed right after "${command}" continues with the same draft`, (t) => {
+    const box = sandbox(t, ONE, { gh: { killRun: [command] }, ...TESTS_ONLY });
+    assert.equal(box.run().signal, "SIGKILL");
+    assert.deepEqual(outcomes(resultOf(box.run())), ["a draft"]);
+    const { prs } = box.github();
+    assert.deepEqual(prs.map(({ state, isDraft }) => [state, isDraft]), [["OPEN", true]]);
+    assert.ok(prs[0].labels.some(({ name }) => name === "no-sonar-gate"));
+    assert.equal(count(box.ghCalls(), "pr ready"), 0);
+  });
+}
+
+test("a tests-only dry run says that no SonarQube check runs", (t) => {
+  const box = sandbox(t, ONE, { gh: {}, changes: { gate: "tests-only", dryRun: true } });
+  resultOf(box.run());
+  const { would } = box.events().find(({ event }) => event === "pull_request.planned");
+  assert.equal(would.length, 2);
+  assert.match(would[1], /leave it a draft .* no-sonar-gate .* no SonarQube check runs/);
+});
+
 test("a dry run only logs what Gatekeeper would do", (t) => {
   const npm = { outdated: { backend: { a: newer("1.0.1"), major: newer("2.0.0") } } };
   const box = sandbox(t, npm, { gh: {}, changes: { dryRun: true } });

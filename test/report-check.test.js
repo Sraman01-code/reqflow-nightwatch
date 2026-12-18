@@ -14,7 +14,8 @@ const lib = {
   reason: "npm run test exited with 1\nafter 30 s",
 };
 const held = { id: "x:big", name: "big", current: "1.0.0", target: "2.0.0", status: "held", reason: "Major update: a human has to decide" };
-const updates = [lib, good, held];
+const draft = { id: "x:draft-lib", name: "draft-lib", current: "1.0.0", target: "1.0.1", status: "draft", checks: { test: "passed" } };
+const updates = [lib, good, held, draft];
 const facts = { story: updates, updates };
 const check = ({ id }, text) => checkDraft(JSON.stringify({ sentences: [{ id, text }, { id: "x:unknown", text: "Made up." }] }), facts);
 
@@ -24,6 +25,7 @@ test("sentences that hold up against the log are used", () => {
     [lib, "base64-js 2.0.0-rc.1 was refused because its tests exited with 1 after 30 s."],
     [lib, "The tests of base64-js returned a non-zero status, so it was refused."],
     [held, "big is a major update, so a human has to decide."],
+    [draft, "draft-lib passed its tests and is a draft. No SonarQube check ran."],
   ]) {
     assert.deepEqual(check(update, text).sentences, [{ id: update.id, text }]);
   }
@@ -48,6 +50,9 @@ test("made-up sentences are not", () => {
     [lib, "base64-js did not fail and is ready.", /wrong outcome/],
     [held, "big failed to update.", /no word about what became/],
     [held, "big failed, a human has to decide.", /wrong outcome/],
+    [draft, "draft-lib passed its tests and is a draft.", /no word about what became/],
+    [draft, "draft-lib is ready for review. No SonarQube check ran.", /wrong outcome/],
+    [draft, "draft-lib passed the quality gate with no SonarQube check.", /wrong outcome/],
     [lib, "", /empty/],
     [lib, `base64-js failed ${"very ".repeat(80)}`, /too long/],
   ]) {

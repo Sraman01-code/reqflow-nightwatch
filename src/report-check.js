@@ -1,3 +1,5 @@
+import { isUnchecked } from "./report-facts.js";
+
 /**
  * Checks the sentences of the Reporter agent against the log. A small model mixes things up: it gives one package
  * the problem of another, or turns a failed test into a security issue. A sentence is only used when it is about
@@ -26,9 +28,13 @@ const SUBJECTS = {
 const OUTCOMES = {
   good: { never: /fail|refus|reject|broke|error|unsuccess/i },
   refused: { needs: /fail|refus|reject|error|exited|timed out|not pass|did not|could not/i, never: /(?<!un)success|succeeded|\bready\b|approved|\bsafe/i },
+  unchecked: { needs: /\bno sonarqube check\b/i, never: /fail|refus|reject|broke|error|\bready\b|\bgate\b|approved/i },
   held: { needs: /hold|held|human|decid|decision|wait|review|limit/i, never: /fail|refus|reject|broke|error/i },
 };
-export const outcomeOf = ({ status }) => ({ rejected: "refused", failed: "refused", held: "held" })[status] ?? "good";
+export function outcomeOf(update) {
+  if (isUnchecked(update)) return "unchecked";
+  return { rejected: "refused", failed: "refused", held: "held" }[update.status] ?? "good";
+}
 
 /** Says what is wrong with a sentence about `update`, or returns undefined. `facts` is what the model was told. */
 export function problemWith(text, update, facts, updates) {

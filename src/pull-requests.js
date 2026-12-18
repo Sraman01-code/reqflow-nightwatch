@@ -1,4 +1,5 @@
-import { isUnjudged } from "./gatekeeper.js";
+import { TESTS_ONLY } from "./config.js";
+import { isUnjudged, NO_SONAR_LABEL } from "./gatekeeper.js";
 import { qualityGate } from "./gh.js";
 import { isUpdateOf } from "./rejections.js";
 import { BRANCH_PREFIX } from "./work-repo.js";
@@ -7,8 +8,11 @@ const FIELDS = "number,url,title,state,isDraft,headRefName,headRefOid,isCrossRep
 const MAX_PRS = "1000";
 const RISK_LABELS = ["green", "yellow"];
 
-/** The nightwatch/* pull requests of a GitHub target. They are read from GitHub once, when first needed. */
-export function nightwatchPullRequests({ gh, github, log }) {
+/**
+ * The nightwatch/* pull requests of a GitHub target. They are read from GitHub once, when first needed.
+ * `gateMode` is the target's "gate" setting. SonarQube Cloud is not asked about a "tests-only" target.
+ */
+export function nightwatchPullRequests({ gh, github, log, gateMode }) {
   let listed;
   /** All of them, newest first, or null when GitHub could not be asked. */
   const list = () => (listed ??= ask());
@@ -43,12 +47,15 @@ export function nightwatchPullRequests({ gh, github, log }) {
         const { number, url, title, state, labels } = pr;
         const before = seen.get(url);
         const about = { number, url, title };
-        const { conclusion } = state === "OPEN" ? await qualityGate({ gh, github, commit: pr.headRefOid }) : {};
-        const gate = conclusion ?? before?.gate ?? null; // no answer is no change
+        const names = labels.map(({ name }) => name);
+        const isAsked = state === "OPEN" && gateMode !== TESTS_ONLY;
+        const { conclusion } = isAsked ? await qualityGate({ gh, github, commit: pr.headRefOid }) : {};
+        const unasked = names.includes(NO_SONAR_LABEL) ? TESTS_ONLY : null;
+        const gate = conclusion ?? before?.gate ?? unasked; // no answer is no change
 
         if (state !== "OPEN") log("pr.changed", { ...about, change: state.toLowerCase() });
         else if (before?.gate && gate !== before.gate) log("pr.changed", { ...about, change: "gate", from: before.gate, to: gate });
-        const risk = labels.map(({ name }) => name).find((name) => RISK_LABELS.includes(name)) ?? null;
+        const risk = names.find((name) => RISK_LABELS.includes(name)) ?? null;
         const advisories = before?.advisories ?? (await advisoriesOf(number));
         log("pr.checked", { ...about, state, gate, risk, advisories });
       }
@@ -74,6 +81,7 @@ function lastSeen(log) {
   for (const { event, repo, pr, url, state, gate, advisories } of log.all()) {
     if (repo !== log.context.repo) continue;
     if (event === "item.ready") seen.set(pr.url, { state: "OPEN", gate: "success", advisories: advisories ?? [] });
+    if (event === "item.draft") seen.set(pr.url, { state: "OPEN", gate: TESTS_ONLY, advisories: advisories ?? [] });
     if (event === "pr.checked") seen.set(url, { state, gate, advisories });
   }
   return seen;

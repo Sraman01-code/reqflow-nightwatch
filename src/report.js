@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { TESTS_ONLY } from "./config.js";
 import { lastSignOfLife, plainSentence, readFacts } from "./report-facts.js";
 import { toHtml, toMarkdown } from "./report-render.js";
 import { readRunLog } from "./run-log.js";
@@ -59,10 +60,11 @@ export function reportBlocks(facts) {
 
 const sentenceOf = ({ writer }, { id }) => writer?.sentences?.find((sentence) => sentence.id === id);
 
-function summaryLine({ ready, waiting, refused, skipped, human, updates, crashes, failure, cutOff }) {
+function summaryLine({ ready, drafts, waiting, refused, skipped, human, updates, crashes, failure, cutOff }) {
   const urgent = waiting.filter(({ security }) => security).length;
   const parts = [
     `${count(ready, "pull request")} ready for review`,
+    ...(drafts.length > 0 ? [`${count(drafts, "draft")} without a SonarQube check`] : []),
     ...(waiting.length > 0 ? [`${waiting.length} still waiting from earlier runs (${urgent} with a security fix)`] : []),
     `${count(refused, "update")} refused`,
     `${skipped.length} skipped`,
@@ -86,14 +88,24 @@ function openedBlocks({ opened }) {
     { link: update.openedPr.url, text: `#${update.openedPr.number}` },
     label(update),
     { risk: update.risk },
-    ENDED[update.prState] ?? OPENED_RESULT[update.status] ?? "Still a draft: the run ended before the verdict",
+    openedResult(update),
     advisoryText(update),
   ]);
   return [{ table: { head: ["PR", "Update", "Risk", "Result", "Security advisories"], rows } }];
 }
 
-const ENDED = { MERGED: "Passed the quality gate, merged since", CLOSED: "Passed the quality gate, closed since without merging" };
-const GATE = { success: "Passed", failure: "Failed" };
+const ENDED = { MERGED: "merged since", CLOSED: "closed since without merging" };
+const GATE = { success: "Passed", failure: "Failed", [TESTS_ONLY]: "No SonarQube check ran" };
+
+function openedResult({ status, prState, checks }) {
+  const ended = ENDED[prState];
+  if (status === "draft") {
+    const tests = checks?.test === "passed" ? "Tests passed" : "No tests to run";
+    return `${tests}, no SonarQube check ran. ${ended ? `It was ${ended}` : "Stays a draft"}`;
+  }
+  if (ended) return `Passed the quality gate, ${ended}`;
+  return OPENED_RESULT[status] ?? "Still a draft: the run ended before the verdict";
+}
 
 function waitingBlocks({ waiting }) {
   if (waiting.length === 0) return [{ text: "None." }];
@@ -138,7 +150,8 @@ function humanLine(task) {
   switch (kind) {
     case "review": {
       const fixes = task.security ? `. It fixes a ${task.security} vulnerability` : "";
-      return [{ strong: "Review:" }, " ", { link: url, text: "pull request" }, " for ", update ? label(update) : task.title, fixes];
+      const unchecked = task.unchecked ? ". No SonarQube check ran on it" : "";
+      return [{ strong: "Review:" }, " ", { link: url, text: "pull request" }, " for ", update ? label(update) : task.title, fixes, unchecked];
     }
     case "gate":
       return [{ strong: "Quality gate fails now:" }, " ", { link: url, text: task.title }];
@@ -174,6 +187,7 @@ function timeTable(facts) {
     ["Omega checkpoints saved", String(facts.checkpoints)],
     ["Commands run", String(facts.commands)],
     [targets.length > 1 ? "Targets" : "Target", targets.join(", ") || "unknown"],
+    ...(facts.uncheckedTargets.length > 0 ? [["No SonarQube check for", facts.uncheckedTargets.join(", ")]] : []),
     ["Run", { code: facts.runId ?? "unknown" }],
   ];
   return { table: { head: ["What", "Value"], rows } };

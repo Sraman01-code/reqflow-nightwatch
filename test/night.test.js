@@ -190,6 +190,22 @@ test("a night that cannot save its state stops with an error, and can be continu
   assert.equal(count(box.npmCalls(), "test a"), 1);
 });
 
+test("each target of a night has its own gate mode", (t) => {
+  const box = sandbox(t, { outdated: { backend: { a: newer("1.0.1") } } }, { folders: ["backend"], gh: {} });
+  const github = "https://github.com/test/target";
+  const targets = [github, box.target];
+  const night = { start: "23:00", end: "00:30", cycleMinutes: 30 };
+  resultOf(box.night({ start: "2026-12-18T23:00:00Z" }, { targets, night, gates: { [github]: "tests-only", [box.target]: "sonarcloud" } }));
+  assert.deepEqual(box.github().prs.map(({ state, isDraft }) => [state, isDraft]), [["OPEN", true]]);
+  const checks = named(box.events(), "pr.checked");
+  assert.ok(checks.length >= 2 && checks.every(({ gate }) => gate === "tests-only"), "later cycles look at it again");
+  assert.equal(count(box.ghCalls(), "api"), 0);
+  assert.deepEqual(named(box.events(), "pr.changed"), []);
+  const { markdown } = box.report();
+  assert.ok(markdown.includes("1 draft without a SonarQube check"), markdown);
+  assert.ok(markdown.includes(`| No SonarQube check for | ${github} |`), markdown);
+});
+
 test("a night needs dryRun to be off", (t) => {
   const box = sandbox(t, {}, { changes: { dryRun: true } });
   const { status, stderr } = box.night({ start: "2026-12-18T23:00:00Z" });

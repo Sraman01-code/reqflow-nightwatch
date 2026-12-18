@@ -1,18 +1,20 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { githubRepo } from "./config.js";
+import { githubRepo, TESTS_ONLY } from "./config.js";
 import { updateTitle } from "./fixer.js";
 import { githubCli, qualityGate } from "./gh.js";
 import { CLOSED, REPLACED, UNFINISHED } from "./rejections.js";
 import { AUTHOR_EMAIL } from "./work-repo.js";
 
 const LABEL = "nightwatch";
-const LABEL_COLORS = { [LABEL]: "5319e7", green: "0e8a16", yellow: "fbca04" };
+export const NO_SONAR_LABEL = "no-sonar-gate";
+const LABEL_COLORS = { [LABEL]: "5319e7", [NO_SONAR_LABEL]: "d93f0b", green: "0e8a16", yellow: "fbca04" };
 const POLL_MS = 15_000;
 const PR_FIELDS = "number,url,state,isDraft,isCrossRepository,headRefOid,labels";
 
 /** What becomes of an item, by what is in its `gate.result`. */
 const STATUS = {
   passed: "ready",
+  unchecked: "draft", // no SonarQube check ran, so it is never marked as ready
   failed: "rejected",
   timeout: "rejected",
   error: "failed",
@@ -23,6 +25,7 @@ const STATUS = {
 /**
  * The steps after Fixer's, for each item it committed (see fixerSteps). Once an item has a `gate` result
  * the steps in between pass it on, and `verdict` acts on it. None when the target is not on GitHub.
+ * With the gate mode "tests-only" nothing asks SonarQube Cloud, and the pull request stays a draft.
  */
 export function gatekeeperSteps({ config, repo, exec, log, rejections }) {
   const github = githubRepo(config.target);
@@ -71,6 +74,7 @@ export function gatekeeperSteps({ config, repo, exec, log, rejections }) {
     },
 
     async gate({ commit, pr }) {
+      if (config.gate === TESTS_ONLY) return decided("unchecked", `No SonarQube check ran: the gate of this target is "${TESTS_ONLY}"`);
       const minutes = config.stepTimeoutMinutes.gate;
       const giveUpAt = pr.openedAt + minutes * 60_000;
       for (;;) {
@@ -87,13 +91,14 @@ export function gatekeeperSteps({ config, repo, exec, log, rejections }) {
   return {
     ...Object.fromEntries(Object.entries(steps).map(([name, work]) => [name, recorded(name, work, log)])),
 
-    /** The last step. Makes the pull request ready for review, or takes it and its branch off GitHub again. */
+    /** The last step. Makes the pull request ready for review, keeps it a draft, or takes it and its branch off GitHub. */
     async verdict(item) {
       if (item.status !== "fixed") return item;
       const { result, reason } = item.gate;
       const settled = { ...item, status: STATUS[result], reason };
       try {
         if (settled.status === "ready") await release(item);
+        if (settled.status === "draft") await addLabels(item, [LABEL, NO_SONAR_LABEL, item.risk]);
         if (settled.status === "rejected") {
           await withdraw(item, `${CLOSED}${reason}`);
           rejections.add(item, `${reason} (${item.pr.url})`);
@@ -109,7 +114,7 @@ export function gatekeeperSteps({ config, repo, exec, log, rejections }) {
   };
 
   async function openDraft(item) {
-    const content = ["--title", updateTitle(item), "--body", pullRequestBody(item, log.runId)];
+    const content = ["--title", updateTitle(item), "--body", pullRequestBody(item, { runId: log.runId, gate: config.gate })];
     const target = ["--base", await repo.defaultBranch(), "--head", item.branch];
     const output = await gh("pr", "create", "--draft", ...target, ...content);
     const [url, number] = /https:\/\/\S+\/pull\/(\d+)/.exec(output) ?? [];
@@ -117,15 +122,23 @@ export function gatekeeperSteps({ config, repo, exec, log, rejections }) {
     return { number: Number(number), url };
   }
 
-  async function release({ commit, pr, risk }) {
-    const number = String(pr.number);
-    if ((await stateOf(pr, commit)) !== "OPEN") throw new Error(`Someone else closed ${pr.url}`);
-    await gh("pr", "ready", number);
-    for (const label of [LABEL, risk]) {
+  async function release(item) {
+    await assertOpen(item);
+    await gh("pr", "ready", String(item.pr.number));
+    await addLabels(item, [LABEL, item.risk]);
+  }
+
+  async function addLabels(item, labels) {
+    await assertOpen(item);
+    for (const label of labels) {
       // Fails when the label exists. Any other problem shows up when it is added.
       await gh("label", "create", label, "--color", LABEL_COLORS[label]).catch(() => {});
     }
-    await gh("pr", "edit", number, "--add-label", `${LABEL},${risk}`);
+    await gh("pr", "edit", String(item.pr.number), "--add-label", labels.join(","));
+  }
+
+  async function assertOpen({ commit, pr }) {
+    if ((await stateOf(pr, commit)) !== "OPEN") throw new Error(`Someone else closed ${pr.url}`);
   }
 
   /** Closes the pull request, if there is one, and deletes the remote branch if it still is at `commit`. */
@@ -152,7 +165,7 @@ export function gatekeeperSteps({ config, repo, exec, log, rejections }) {
 
 const decided = (result, reason) => ({ gate: { result, reason } });
 
-/** Left behind by a killed run that was not continued. One that passed the gate is not a draft, or has the label. */
+/** Left behind by a killed run that was not continued. One that Gatekeeper finished is not a draft, or has the label. */
 export const isUnjudged = ({ isDraft, labels }) => isDraft && !labels.some(({ name }) => name === LABEL);
 
 /** Never throws: a failed Omega run could not be resumed. An error goes to `verdict`, which cleans up. */
@@ -169,21 +182,31 @@ const recorded = (name, work, log) => async (item) => {
   }
 };
 
-function planOnly(item, { maxPullRequestsPerNight }, log) {
+function planOnly(item, { maxPullRequestsPerNight, gate }, log) {
   if (item.status !== "planned") return item;
-  const would =
-    item.risk === "red"
-      ? ["open no pull request: a human has to decide on a major update"]
+  const verdict =
+    gate === TESTS_ONLY
+      ? [`leave it a draft with the labels ${LABEL}, ${NO_SONAR_LABEL} and ${item.risk}: no SonarQube check runs`]
       : [
-          `push the branch and open a draft pull request, if fewer than ${maxPullRequestsPerNight} were opened`,
           "wait for the SonarQube Cloud quality gate",
           `mark it ready with the labels ${LABEL} and ${item.risk} if the gate passes, close it and delete the branch if not`,
         ];
+  const would =
+    item.risk === "red"
+      ? ["open no pull request: a human has to decide on a major update"]
+      : [`push the branch and open a draft pull request, if fewer than ${maxPullRequestsPerNight} were opened`, ...verdict];
   log("pull_request.planned", { id: item.id, would });
   return item;
 }
 
-function pullRequestBody({ name, folder, current, target, bump, risk, advisories = [], checks }, runId) {
+function pullRequestBody({ name, folder, current, target, bump, risk, advisories = [], checks }, { runId, gate }) {
+  const isChecked = gate !== TESTS_ONLY;
+  const warning = [
+    "> [!WARNING]",
+    "> **No SonarQube check ran on this pull request.** Only the build and tests below were run, if the package has any.",
+    "> It stays a draft: review the update yourself before you merge it.",
+    "",
+  ];
   const rows = [
     ["Package", `\`${name}\` in \`${folder === "." ? "the repo root" : folder}\``],
     ["Old version", current ?? "unknown"],
@@ -191,10 +214,12 @@ function pullRequestBody({ name, folder, current, target, bump, risk, advisories
     ["Risk", `${risk} (${bump})`],
     ["Build", checks.build],
     ["Tests", checks.test],
+    ...(isChecked ? [] : [["SonarQube", "**not checked**"]]),
     ["Nightwatch run", runId],
   ];
   const fixed = advisories.map(({ severity, title, url }) => `- ${plain(severity)}: ${plain(title)} ${plain(url)}`.trim());
   return [
+    ...(isChecked ? [] : warning),
     "| Update | |",
     "|---|---|",
     ...rows.map(([label, value]) => `| ${label} | ${value} |`),

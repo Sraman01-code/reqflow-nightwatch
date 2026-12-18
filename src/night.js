@@ -166,7 +166,7 @@ async function runLocked({ config, rootDir, clock, runJob, say }) {
 }
 
 const describe = ({ name, target, folder, status, reason, pr }) =>
-  `${name} ${target} in ${folder}: ${status}${status === "ready" ? ` ${pr.url}` : ""}${reason ? ` (${reason.split("\n")[0]})` : ""}`;
+  `${name} ${target} in ${folder}: ${status}${status === "ready" || status === "draft" ? ` ${pr.url}` : ""}${reason ? ` (${reason.split("\n")[0]})` : ""}`;
 
 const iso = (time) => new Date(time).toISOString();
 const local = (time) => new Date(time).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });

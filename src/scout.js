@@ -69,7 +69,7 @@ async function runLocked({ config, rootDir, stateDir }) {
 export function targetSteps({ config, log, repo, exec, deadline, rejectionsPath }) {
   const github = githubRepo(config.target);
   const gh = github && githubCli({ config, repo, exec });
-  const pullRequests = github && nightwatchPullRequests({ gh, github, log });
+  const pullRequests = github && nightwatchPullRequests({ gh, github, log, gateMode: config.gate });
   const rejections = openRejections({ path: rejectionsPath, target: config.target, dryRun: config.dryRun, log });
   const known = async (item) => handledTonight(log, item) ?? (await pullRequests?.waitingFor(item)) ?? rejections.skip(item);
 

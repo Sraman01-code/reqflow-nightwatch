@@ -1,3 +1,4 @@
+import { TESTS_ONLY } from "./config.js";
 import { worstOf } from "./queue.js";
 
 /** The events that end one step of an agent's work. */
@@ -9,14 +10,21 @@ const STEP_EVENT = new RegExp(`^(${[...STEP_NAMES, "reporter"].join("|")})\\.(\\
 const MAX_STORY = 8;
 const MAX_WHY = 200; // characters of a reason in a sentence. The report has all of it further down
 
+/** Whether the pull request of an update is open without any SonarQube check. */
+export const isUnchecked = ({ status, prGate }) => status === "draft" || (status === "already-open" && prGate === TESTS_ONLY);
+
 /** What became of an update, in words that only use its log entries. */
-export function plainSentence({ name, current, target, status, reason = "no reason was logged", checks }) {
+export function plainSentence(update) {
+  const { name, current, target, status, reason = "no reason was logged", checks } = update;
   const what = `${name} ${current ?? ""} to ${target ?? "a newer version"}`.replace(/\s+/g, " ");
   const tested = checks?.test === "passed" ? "passed its tests" : "has no tests to run";
   const [firstLine] = reason.split("\n");
   const why = firstLine.length > MAX_WHY ? `${firstLine.slice(0, MAX_WHY)}...` : firstLine.replace(/\.$/, "");
   if (status === "ready") return `${what} ${tested}, passed the quality gate and is ready for review.`;
-  if (status === "already-open") return `${what} still waits for review since an earlier run.`;
+  if (status === "draft") return `${what} ${tested} and is a draft pull request. No SonarQube check ran.`;
+  if (status === "already-open") {
+    return `${what} still waits for review since an earlier run.${isUnchecked(update) ? " No SonarQube check ran." : ""}`;
+  }
   if (status === "fixed") return `${what} ${tested} and waits without a verdict.`;
   if (status === "held") return `${what} is on hold: ${why}.`;
   return `${what} was refused: ${why}.`;
@@ -35,11 +43,14 @@ export function readFacts(events) {
   const waiting = waitingSince(updates, pullRequests);
   const refused = withStatus("rejected", "failed");
   const ready = withStatus("ready").filter(isStillOpen);
+  const drafts = withStatus("draft").filter(isStillOpen);
   const stillOpen = withStatus("already-open").filter(isStillOpen);
 
   return {
     runId,
     targets,
+    /** The targets that no SonarQube check runs for. */
+    uncheckedTargets: targets.filter((target) => (config.gates?.[target] ?? config.gate) === TESTS_ONLY),
     startedAt: times[0],
     endedAt: times.at(-1),
     totalMs: Date.parse(times.at(-1)) - Date.parse(times[0]),
@@ -58,11 +69,12 @@ export function readFacts(events) {
     updates,
     opened: updates.filter(({ openedPr }) => openedPr),
     ready,
+    drafts,
     waiting,
     changes: of("pr.changed"),
     refused,
     /** The updates the opening paragraph tells about, failures first. */
-    story: [...refused, ...ready, ...withStatus("fixed"), ...stillOpen, ...withStatus("held")].slice(0, MAX_STORY),
+    story: [...refused, ...ready, ...drafts, ...withStatus("fixed"), ...stillOpen, ...withStatus("held")].slice(0, MAX_STORY),
     skipped: withStatus("skipped", "deferred"),
     human: humanTasks({ events, updates, waiting, pullRequests }),
     failure: of("run.failed").at(-1)?.error,
@@ -99,8 +111,8 @@ function readUpdates(events, { pullRequests, severalTargets }) {
   const updates = new Map();
   for (const update of [...handled.values()].filter(({ status }) => status)) {
     const key = JSON.stringify([update.repo, update.id, update.target]);
-    const prState = pullRequests.get((update.openedPr ?? update.pr)?.url)?.state;
-    updates.set(key, { ...updates.get(key), ...update, ...(prState && { prState }) });
+    const seen = pullRequests.get((update.openedPr ?? update.pr)?.url);
+    updates.set(key, { ...updates.get(key), ...update, ...(seen && { prState: seen.state, prGate: seen.gate }) });
   }
 
   const ids = new Set();
@@ -154,10 +166,14 @@ export function lastSignOfLife(events) {
 
 /** Everything a person has to look at, as { kind, ... }. One that came up in several cycles is there once, with `times`. */
 function humanTasks({ events, updates, waiting, pullRequests }) {
-  const tasks = waiting.map(({ url, update, title, security, repo }) => ({ kind: "review", url, update, title, security, repo }));
+  const tasks = waiting.map(({ url, update, title, security, repo, gate }) => {
+    return { kind: "review", url, update, title, security, repo, unchecked: gate === TESTS_ONLY };
+  });
   for (const update of updates) {
     const { status, security } = update;
-    if (status === "ready" && isStillOpen(update)) tasks.push({ kind: "review", update, url: update.pr.url, security });
+    if ((status === "ready" || status === "draft") && isStillOpen(update)) {
+      tasks.push({ kind: "review", update, url: update.pr.url, security, unchecked: isUnchecked(update) });
+    }
     if (status === "held") tasks.push({ kind: "decide", update });
     if (status === "rejected" || status === "failed") tasks.push({ kind: "refused", update });
     if (status === "fixed") tasks.push({ kind: "unfinished", update, url: update.openedPr?.url });

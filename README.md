@@ -47,7 +47,8 @@ Settings are in `config.json`:
 | Key | Meaning |
 |---|---|
 | `target` | Repo path (relative to `config.json`) or git URL. A URL with a token or password in it is refused |
-| `targets` | Instead of `target`: a list of them. A night works through them one by one in every cycle |
+| `targets` | Instead of `target`: a list of them, each a string or `{ "target": "...", "gate": "..." }`. A night works through them one by one in every cycle |
+| `gate` | Per target: `"sonarcloud"` (default) waits for the SonarQube Cloud quality gate. `"tests-only"` is for repos it cannot analyse: no SonarQube check runs, and pull requests stay drafts. With a single `target`, put it next to it |
 | `night` | `start` and `end` in local time, and `cycleMinutes`. Default: `"23:00"`, `"07:00"` and 30 |
 | `folders` | `"auto"` for every folder with a `package.json`, or a list such as `["backend", "frontend"]`, which every target must have |
 | `maxPullRequestsPerNight` | Most pull requests one run or night opens over all targets, including those it closes again |
@@ -104,6 +105,10 @@ It only works when `target` is a GitHub URL. Log in once with `gh auth login` an
 3. waits for the SonarQube Cloud quality gate. Only an explicit pass counts
 4. passed: marks it ready for review, with the labels `nightwatch` and the risk level
 5. failed or timed out: closes it, deletes the remote branch and logs why
+
+With `"gate": "tests-only"`, steps 3 to 5 are replaced: the pull request stays a **draft**, with the labels `nightwatch`, `no-sonar-gate` and the risk level, and is never marked ready for review. The pull request and the morning report both say that no SonarQube check ran.
+
+Use `"sonarcloud"` only for repos that SonarQube Cloud really analyses. Without a result, every update times out, is closed and is remembered as rejected.
 
 Red updates, and those past the limit, get a log entry but no pull request. An update that already has a pull request waiting for review is left alone, and the report lists it with its advisories. Branches with someone else's commits are never overwritten or deleted.
 
