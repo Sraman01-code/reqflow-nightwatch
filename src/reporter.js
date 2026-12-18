@@ -143,7 +143,8 @@ export function checkDraft(content, { story, updates }) {
 
 function parseDraft(content) {
   try {
-    const { sentences } = JSON.parse(/\{[\s\S]*\}/.exec(content)[0]); // API models like to wrap it in a code fence
+    // API models like to wrap the JSON in a code fence.
+    const { sentences } = JSON.parse(content.slice(content.indexOf("{"), content.lastIndexOf("}") + 1));
     return sentences.filter((entry) => typeof entry?.text === "string");
   } catch {
     return null;
