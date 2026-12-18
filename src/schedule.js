@@ -12,9 +12,9 @@ const iso = (time) => new Date(time).toISOString();
  * Runs jobs on Omega's durable-task schedules. `jobs` is { name: { everyMs, lastRunAt, run(plan) } }: a job is due
  * `everyMs` after `lastRunAt`, or at once without one. Omega decides what is due but has no timer, so this sets
  * one for the moment the next job is due. A job that is still running is not started again until it is done.
- * `jobs` can be changed while this runs. Returns a function that stops it.
+ * `jobs` can be changed while this runs. `onError(error)` is called when a job fails. Returns a function that stops it.
  */
-export function startSchedules({ jobs, clock }) {
+export function startSchedules({ jobs, clock, onError }) {
   const running = new Set();
   let timer;
   let stopped = false;
@@ -40,16 +40,18 @@ export function startSchedules({ jobs, clock }) {
       running.add(name);
       Promise.resolve(plan)
         .then(job.run)
-        .finally(() => {
+        .catch(onError)
+        .then(() => {
           running.delete(name);
           check();
-        });
+        })
+        .catch(onError);
       return true;
     },
   };
 
   const check = () => {
-    checked = checked.then(runDue);
+    checked = checked.then(runDue).catch(onError);
   };
   async function runDue() {
     if (stopped) return;

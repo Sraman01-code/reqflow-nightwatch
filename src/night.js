@@ -57,7 +57,8 @@ async function runLocked({ config, rootDir, clock, runJob, say }) {
   say(`${unfinished ? "Continuing night" : "Night"} ${runId}: ${local(startsAt)} to ${local(endsAt)}`);
   const { execWith, activity, openRepo } = await openSession({ rootDir, config: settings, log });
 
-  const isOver = () => clock.now() >= endsAt;
+  let isBroken = false;
+  const isOver = () => isBroken || clock.now() >= endsAt;
   let phase = null;
   let working = Promise.resolve();
   const end = Promise.withResolvers();
@@ -66,7 +67,13 @@ async function runLocked({ config, rootDir, clock, runJob, say }) {
     end: { everyMs: endsAt - startsAt, lastRunAt: startsAt, run: end.resolve },
     cycle: { everyMs, lastRunAt: lastCycleAt(), run: () => (working = runCycle()) },
   };
-  const stopSchedules = startSchedules({ jobs, clock });
+  // Failed updates and targets are dealt with in the cycle. What gets here, such as a full disk, ends the night
+  // with an error, and it can be continued.
+  const onError = (error) => {
+    isBroken = true;
+    end.reject(error);
+  };
+  const stopSchedules = startSchedules({ jobs, clock, onError });
   try {
     await end.promise;
     delete jobs.cycle;
@@ -81,6 +88,7 @@ async function runLocked({ config, rootDir, clock, runJob, say }) {
     return { runId, logPath: log.path, cycles: night.cycle?.number ?? 0, report };
   } finally {
     stopSchedules();
+    await working.catch(() => {}); // the run lock has to hold until nothing runs any more
   }
 
   /** Makes the first cycle due at the start time, and one that was cut off due at once. */

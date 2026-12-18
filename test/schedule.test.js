@@ -21,16 +21,17 @@ async function runFor(minutes, jobsFor) {
       return run(plan);
     };
   }
-  const stopSchedules = startSchedules({ jobs, clock });
+  const errors = [];
+  const stopSchedules = startSchedules({ jobs, clock, onError: (error) => errors.push(error.message) });
   const stopClock = clock.start();
   await wait(minutes * MINUTE);
   stopSchedules();
   stopClock();
-  return started;
+  return { started, errors };
 }
 
 test("a job runs when it is due, and others go on while it takes long", async () => {
-  const started = await runFor(100, ({ clock, wait }) => ({
+  const { started } = await runFor(100, ({ clock, wait }) => ({
     heartbeat: { everyMs: 4 * MINUTE },
     cycle: { everyMs: 30 * MINUTE, lastRunAt: clock.now() - 20 * MINUTE, run: () => wait(45 * MINUTE) },
   }));
@@ -39,8 +40,22 @@ test("a job runs when it is due, and others go on while it takes long", async ()
   assert.deepEqual(started.heartbeat.slice(0, 25), Array.from({ length: 25 }, (_, i) => i * 4));
 });
 
+test("a job that fails is reported, and the others go on", async () => {
+  const { started, errors } = await runFor(10, () => ({
+    broken: {
+      everyMs: 60 * MINUTE,
+      run() {
+        throw new Error("disk full");
+      },
+    },
+    heartbeat: { everyMs: 4 * MINUTE },
+  }));
+  assert.deepEqual(errors, ["disk full"]);
+  assert.deepEqual(started.heartbeat, [0, 4, 8]);
+});
+
 test("time lost while the computer slept is not made up for", async () => {
-  const started = await runFor(40, ({ clock }) => ({
+  const { started } = await runFor(40, ({ clock }) => ({
     cycle: { everyMs: 30 * MINUTE, lastRunAt: clock.now() - 300 * MINUTE },
   }));
   assert.deepEqual(started.cycle, [0, 30]);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { test } from "node:test";
 import { nightWindow } from "../src/night.js";
@@ -173,6 +173,21 @@ test("the log goes on in a new line after a power cut left half of one", (t) => 
   const lines = readFileSync(path, "utf8").trim().split("\n");
   assert.equal(lines.filter((line) => line.includes('"event":"run.resumed"') && JSON.parse(line)).length, 1);
   assert.match(box.report().markdown, /one line of the run log: it is damaged/);
+});
+
+test("a night that cannot save its state stops with an error, and can be continued", (t) => {
+  const box = sandbox(t, { outdated: { backend: { a: newer("1.0.1") } } }, { folders: ["backend"] });
+  const night = { start: "23:00", end: "00:00", cycleMinutes: 30 };
+  const runId = "2026-12-18T22-59-00-000Z";
+  const blocker = box.path(".omega", "nights", runId, "night.json.tmp");
+  const failing = box.night({ start: "2026-12-18T22:59:00Z", events: [{ at: "2026-12-18T22:59:30Z", block: blocker }] }, { night });
+  assert.equal(failing.status, 1);
+  assert.match(failing.stderr, /EISDIR/);
+  assert.deepEqual(box.reports(), []);
+
+  rmSync(blocker, { recursive: true });
+  assert.equal(resultOf(box.night({ start: "2026-12-18T23:10:00Z" }, { night })).runId, runId);
+  assert.equal(count(box.npmCalls(), "test a"), 1);
 });
 
 test("a night needs dryRun to be off", (t) => {
