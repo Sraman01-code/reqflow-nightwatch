@@ -12,6 +12,8 @@
   "scripts": {
     "scout": "node --disable-warning=ExperimentalWarning src/cli.js --dry-run",
     "fix": "node --disable-warning=ExperimentalWarning src/cli.js",
+    "night": "node --disable-warning=ExperimentalWarning src/cli.js night",
+    "report": "node --disable-warning=ExperimentalWarning src/cli.js report",
     "test": "node --test \"test/*.test.js\""
   },
   "dependencies": {

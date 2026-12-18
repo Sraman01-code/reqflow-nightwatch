@@ -18,8 +18,7 @@ const current = () => github.prs.find(({ number }) => number === Number(args[2])
 
 const commands = {
   "pr list"() {
-    const closed = args.includes("closed"); // which gh takes to include merged ones
-    const isListed = ({ headRefName, state }) => (closed ? state !== "OPEN" : headRefName === option("--head"));
+    const isListed = ({ headRefName }) => !args.includes("--head") || headRefName === option("--head");
     return github.prs.filter(isListed).reverse();
   },
   "pr view"() {

@@ -1,0 +1,194 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { defineWorkflow } from "@future-agi/omega-core";
+import { forTarget, repoName } from "./config.js";
+import { writeReport } from "./report.js";
+import { reporterProviders, reporterSteps } from "./reporter.js";
+import { createRunLog } from "./run-log.js";
+import { startSchedules, systemClock } from "./schedule.js";
+import { targetSteps } from "./scout.js";
+import { newRunId, openSession, rejectionsPathOf, RUN_ID, withRunLock } from "./session.js";
+import { outputOf, runThread } from "./thread.js";
+
+const MINUTE = 60_000;
+const HEARTBEAT_MS = 4 * MINUTE; // a minute to spare, so a busy moment cannot stretch it past 5
+const MAX_SHOWN = 120;
+
+/**
+ * Runs the night shift: cycles over all targets from the start to the end time, then one report. Omega schedules
+ * say when the heartbeat, the cycles and the end are due (see schedule.js). Each target in each cycle is an Omega
+ * thread of its own, so a night that is started again continues at the step it was killed in, and one broken
+ * target does not stop the others.
+ * `clock` and `runJob` are there for the tests. `say(text)` prints progress.
+ */
+export function runNight({ config, rootDir, clock = systemClock, runJob = runThread, say = () => {} }) {
+  if (config.dryRun) {
+    throw new Error('A night makes real changes, so it needs "dryRun": false. To only look, use npm run scout');
+  }
+  return withRunLock(rootDir, () => runLocked({ config, rootDir, clock, runJob, say }));
+}
+
+async function runLocked({ config, rootDir, clock, runJob, say }) {
+  const nightsDir = join(rootDir, ".omega", "nights");
+  const unfinished = newestUnfinished(nightsDir);
+  const night = unfinished ?? {
+    runId: newRunId(clock.now()),
+    config,
+    ...nightWindow(config.night, clock.now()),
+    cycle: null, // the newest one, as { number, startedAt, finishedAt }
+    finishedAt: null,
+  };
+  const { runId, startsAt, endsAt } = night;
+  const dir = join(nightsDir, runId);
+  mkdirSync(dir, { recursive: true });
+  const save = () => saveNight(dir, night);
+  save();
+
+  // A night keeps the settings it started with. Only the commands may have moved, after a Node update for one.
+  const { npmPath, gitPath, ghPath } = config;
+  const settings = { ...night.config, npmPath, gitPath, ghPath: ghPath ?? night.config.ghPath };
+  const everyMs = settings.night.cycleMinutes * MINUTE;
+  const reportsDir = join(rootDir, "reports");
+
+  const log = createRunLog(join(rootDir, "runs"), runId, clock.now);
+  const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
+  const plan = { ...settings.night, timeZone, startsAt: iso(startsAt), endsAt: iso(endsAt) };
+  log(unfinished ? "run.resumed" : "run.started", { config: settings, night: plan });
+  say(`${unfinished ? "Continuing night" : "Night"} ${runId}: ${local(startsAt)} to ${local(endsAt)}`);
+  const { execWith, activity, openRepo } = await openSession({ rootDir, config: settings, log });
+
+  const isOver = () => clock.now() >= endsAt;
+  let phase = null;
+  let working = Promise.resolve();
+  const end = Promise.withResolvers();
+  const jobs = {
+    heartbeat: { everyMs: HEARTBEAT_MS, run: () => log("heartbeat", { doing: doing(), last: log.last() }) },
+    end: { everyMs: endsAt - startsAt, lastRunAt: startsAt, run: end.resolve },
+    cycle: { everyMs, lastRunAt: lastCycleAt(), run: () => (working = runCycle()) },
+  };
+  const stopSchedules = startSchedules({ jobs, clock });
+  try {
+    await end.promise;
+    delete jobs.cycle;
+    if (night.cycle && !night.cycle.finishedAt) say("The end time has come. Finishing the update in progress");
+    await working;
+
+    phase = "writing the report";
+    const report = await reportNight();
+    log("run.finished", { cycles: night.cycle?.number ?? 0 });
+    night.finishedAt = clock.now();
+    save();
+    return { runId, logPath: log.path, cycles: night.cycle?.number ?? 0, report };
+  } finally {
+    stopSchedules();
+  }
+
+  /** Makes the first cycle due at the start time, and one that was cut off due at once. */
+  function lastCycleAt() {
+    if (!night.cycle) return startsAt - everyMs;
+    return night.cycle.finishedAt ? night.cycle.startedAt : undefined;
+  }
+
+  function doing() {
+    if (phase) return activity.command ? `${phase}, running ${activity.command.slice(0, MAX_SHOWN)}` : phase;
+    if (clock.now() < startsAt) return `waiting for the night to start at ${iso(startsAt)}`;
+    const next = jobs.cycle ? Math.max(clock.now(), (jobs.cycle.lastRunAt ?? 0) + everyMs) : endsAt;
+    return next < endsAt ? `waiting for the next cycle at ${iso(next)}` : `waiting for the night to end at ${iso(endsAt)}`;
+  }
+
+  async function runCycle() {
+    if (isOver()) return; // a cycle that was cut off before the end is not continued after it
+    const isCutOff = night.cycle && !night.cycle.finishedAt;
+    if (!isCutOff) night.cycle = { number: (night.cycle?.number ?? 0) + 1, startedAt: clock.now(), finishedAt: null };
+    save();
+    const { number } = night.cycle;
+    log(isCutOff ? "cycle.resumed" : "cycle.started", { cycle: number });
+    say(`Cycle ${number}${isCutOff ? ", continued" : ""}`);
+    for (const [i, target] of settings.targets.entries()) {
+      if (isOver()) break;
+      phase = `cycle ${number}, target ${i + 1} of ${settings.targets.length}: ${repoName(target)}`;
+      await runTarget({ number, i, target });
+    }
+    phase = null;
+    night.cycle.finishedAt = clock.now();
+    save();
+    log("cycle.finished", { cycle: number });
+  }
+
+  async function runTarget({ number, i, target }) {
+    const targetLog = log.child({ repo: repoName(target), cycle: number });
+    try {
+      const repo = openRepo(String(i + 1), targetLog);
+      repo.removeGitLocks();
+      const targetConfig = forTarget(settings, target);
+      const exec = execWith(targetLog);
+      const rejectionsPath = rejectionsPathOf(rootDir);
+      const name = `cycle-${number}-target-${i + 1}`;
+      const steps = targetSteps({ config: targetConfig, log: targetLog, repo, exec, deadline: endsAt, rejectionsPath });
+      const run = await runJob({
+        storePath: join(dir, `${name}.json`),
+        threadId: `${runId}/${name}`,
+        workflow: defineWorkflow({ name: "night-target", steps }),
+        input: { target, cycle: number },
+        log: targetLog,
+      });
+      if (run.status === "succeeded") for (const item of outputOf(run, "items")) say(`  ${describe(item)}`);
+    } catch (error) {
+      targetLog("target.failed", { error: error.message }); // the next cycle tries it again
+      say(`  ${repoName(target)} failed: ${error.message.split("\n")[0]}`);
+    }
+  }
+
+  async function reportNight() {
+    try {
+      const run = await runJob({
+        storePath: join(dir, "report.json"),
+        threadId: `${runId}/report`,
+        workflow: defineWorkflow({ name: "night-report", steps: reporterSteps({ config: settings, log, reportsDir }) }),
+        input: { runId },
+        log,
+        providers: reporterProviders({ config: settings, log }),
+      });
+      return outputOf(run, "report").content;
+    } catch (error) {
+      log("reporter.fallback", { reason: `the Reporter step failed (${error.message})` });
+      return writeReport({ log, reportsDir });
+    }
+  }
+}
+
+const describe = ({ name, target, folder, status, reason, pr }) =>
+  `${name} ${target} in ${folder}: ${status}${status === "ready" ? ` ${pr.url}` : ""}${reason ? ` (${reason.split("\n")[0]})` : ""}`;
+
+const iso = (time) => new Date(time).toISOString();
+const local = (time) => new Date(time).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+
+/** The night that `now` is in, or else the next one, for { start: "23:00", end: "07:00" } in local time. */
+export function nightWindow({ start, end }, now) {
+  const today = new Date(now);
+  const at = (day, time) => {
+    const [hours, minutes] = time.split(":").map(Number);
+    return new Date(today.getFullYear(), today.getMonth(), today.getDate() + day, hours, minutes).getTime();
+  };
+  const nextDay = end <= start ? 1 : 0;
+  const windows = [-1, 0, 1].map((day) => ({ startsAt: at(day, start), endsAt: at(day + nextDay, end) }));
+  return windows.find(({ endsAt }) => now < endsAt);
+}
+
+function saveNight(dir, night) {
+  const path = join(dir, "night.json");
+  // Written to disk and then renamed, so a power cut cannot leave half a file.
+  writeFileSync(`${path}.tmp`, JSON.stringify(night, null, 2), { flush: true });
+  renameSync(`${path}.tmp`, path);
+}
+
+/** The newest night, if it has no report yet. */
+function newestUnfinished(nightsDir) {
+  if (!existsSync(nightsDir)) return undefined;
+  const newest = readdirSync(nightsDir)
+    .filter((id) => RUN_ID.test(id) && existsSync(join(nightsDir, id, "night.json")))
+    .sort((a, b) => b.localeCompare(a))[0];
+  if (!newest) return undefined;
+  const night = JSON.parse(readFileSync(join(nightsDir, newest, "night.json"), "utf8"));
+  return night.finishedAt ? undefined : night;
+}

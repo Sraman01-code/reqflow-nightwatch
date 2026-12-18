@@ -1,3 +1,5 @@
+import { worstOf } from "./queue.js";
+
 /** The events that end one step of an agent's work. */
 const STEP_NAMES = ["branch", "install", "build", "test", "commit", "push", "open_pr", "gate"];
 const FINISHED = new Set(["target.ready", "folder.scanned", "queue.built", ...STEP_NAMES.map((name) => `${name}.finished`)]);
@@ -14,23 +16,30 @@ export function plainSentence({ name, current, target, status, reason = "no reas
   const [firstLine] = reason.split("\n");
   const why = firstLine.length > MAX_WHY ? `${firstLine.slice(0, MAX_WHY)}...` : firstLine.replace(/\.$/, "");
   if (status === "ready") return `${what} ${tested}, passed the quality gate and is ready for review.`;
+  if (status === "already-open") return `${what} still waits for review since an earlier run.`;
   if (status === "fixed") return `${what} ${tested} and waits without a verdict.`;
   if (status === "held") return `${what} is on hold: ${why}.`;
   return `${what} was refused: ${why}.`;
 }
 
-/** What happened in a run, worked out from the events of its log and nothing else. */
+/** What happened in a run or a night, worked out from the events of its log and nothing else. */
 export function readFacts(events) {
   const of = (name) => events.filter(({ event }) => event === name);
   const times = events.map(({ time }) => time).filter(Boolean);
   const crashes = events.flatMap(({ event }, i) => (event === "run.resumed" ? [crashBefore(events, i)] : []));
-  const updates = readUpdates(events);
+  const { runId, config = {}, night } = of("run.started")[0] ?? events.find((entry) => entry.runId) ?? {};
+  const targets = config.targets ?? [config.target].filter(Boolean);
+  const pullRequests = readPullRequests(events);
+  const updates = readUpdates(events, { pullRequests, severalTargets: targets.length > 1 });
   const withStatus = (...statuses) => updates.filter(({ status }) => statuses.includes(status));
-  const { runId, config = {} } = events.find(({ event }) => event === "run.started") ?? events.find((entry) => entry.runId) ?? {};
+  const waiting = waitingSince(updates, pullRequests);
+  const refused = withStatus("rejected", "failed");
+  const ready = withStatus("ready").filter(isStillOpen);
+  const stillOpen = withStatus("already-open").filter(isStillOpen);
 
   return {
     runId,
-    target: config.target,
+    targets,
     startedAt: times[0],
     endedAt: times.at(-1),
     totalMs: Date.parse(times.at(-1)) - Date.parse(times[0]),
@@ -38,66 +47,142 @@ export function readFacts(events) {
     stepsFailed: events.filter(({ event }) => FAILED.has(event)).length,
     checkpoints: of("checkpoint").length,
     commands: of("command").length,
+    night: night && {
+      ...night,
+      cycles: of("cycle.finished").length,
+      heartbeats: of("heartbeat").length,
+      longestGapMs: longestGap(events),
+    },
     crashes,
     stoppedLeftovers: of("leftover.stopped").length,
     updates,
     opened: updates.filter(({ openedPr }) => openedPr),
-    ready: withStatus("ready"),
-    refused: withStatus("rejected", "failed"),
+    ready,
+    waiting,
+    changes: of("pr.changed"),
+    refused,
     /** The updates the opening paragraph tells about, failures first. */
-    story: [...withStatus("rejected", "failed"), ...withStatus("ready", "fixed"), ...withStatus("held")].slice(0, MAX_STORY),
-    skipped: withStatus("skipped", "already-open", "deferred"),
-    human: humanTasks(events, updates),
+    story: [...refused, ...ready, ...withStatus("fixed"), ...stillOpen, ...withStatus("held")].slice(0, MAX_STORY),
+    skipped: withStatus("skipped", "deferred"),
+    human: humanTasks({ events, updates, waiting, pullRequests }),
     failure: of("run.failed").at(-1)?.error,
     writer: events.findLast(({ event }) => event === "reporter.finished" || event === "reporter.fallback"),
   };
 }
 
-/** The last known state of every queue item, in the order they were handled. */
-function readUpdates(events) {
-  const updates = new Map();
-  const change = (id, fields) => updates.set(id, { ...updates.get(id), ...fields });
-  for (const { time, runId, event, ...fields } of events) {
-    if (event.startsWith("item.")) change(fields.id, fields);
-    if (event === "open_pr.finished") change(fields.id, { openedPr: fields.pr });
-    if (event === "rejection.saved" && updates.has(fields.id)) change(fields.id, { remembered: true });
-    if (event === "branch.started") change(fields.id, {}); // so that a later "rejection.saved" finds it
+/** Each open pull request as it was last seen, by URL. */
+function readPullRequests(events) {
+  const last = new Map();
+  for (const { event, number, url, title, state, gate, risk, advisories, repo } of events) {
+    if (event === "pr.checked") last.set(url, { number, url, title, state, gate, risk, advisories, repo });
   }
-  return [...updates.values()].filter(({ status }) => status);
+  return last;
+}
+
+const isStillOpen = ({ prState = "OPEN" }) => prState === "OPEN";
+
+/** The last known state of every update, in the order they were first handled. */
+function readUpdates(events, { pullRequests, severalTargets }) {
+  // A package comes up once in a cycle, and one log line does not always tell its version yet.
+  const handled = new Map();
+  for (const { time, runId, event, repo, cycle, ...fields } of events) {
+    if (!fields.id) continue;
+    const key = JSON.stringify([repo, cycle, fields.id]);
+    const change = (more) => handled.set(key, { ...handled.get(key), ...more });
+    if (event.startsWith("item.") && event !== "item.repeat") change({ ...fields, repo });
+    if (event === "open_pr.finished") change({ openedPr: fields.pr });
+    if (event === "rejection.saved" && handled.has(key)) change({ remembered: true });
+    if (event === "branch.started") change({}); // so that a later "rejection.saved" finds it
+  }
+
+  // A later cycle can try the same version again. Then its last outcome counts.
+  const updates = new Map();
+  for (const update of [...handled.values()].filter(({ status }) => status)) {
+    const key = JSON.stringify([update.repo, update.id, update.target]);
+    const prState = pullRequests.get((update.openedPr ?? update.pr)?.url)?.state;
+    updates.set(key, { ...updates.get(key), ...update, ...(prState && { prState }) });
+  }
+
+  const ids = new Set();
+  return [...updates.values()].map(({ repo, ...update }) => {
+    const id = severalTargets ? `${repo} ${update.id}` : update.id;
+    const unique = ids.has(id) ? `${id}@${update.target}` : id;
+    ids.add(unique);
+    return { ...update, id: unique, ...(severalTargets && { repo }) };
+  });
+}
+
+/** The pull requests from before this run that were still open when it last looked. */
+function waitingSince(updates, pullRequests) {
+  const openedNow = new Set(updates.map(({ openedPr }) => openedPr?.url));
+  const waiting = new Map();
+  for (const update of updates.filter(({ status }) => status === "already-open")) {
+    const { pr, risk, security, advisories } = update;
+    waiting.set(pr.url, { ...pr, risk, security, advisories, update });
+  }
+  for (const [url, pr] of pullRequests) {
+    const known = waiting.get(url);
+    const advisories = known?.advisories?.length > 0 ? known.advisories : (pr.advisories ?? []);
+    const security = known?.security ?? worstOf(advisories);
+    waiting.set(url, { ...pr, ...known, state: pr.state, gate: pr.gate, advisories, security });
+  }
+  return [...waiting.values()].filter(({ url, state = "OPEN" }) => state === "OPEN" && !openedNow.has(url));
+}
+
+/** The longest time without a log line, leaving out the time a killed run was down. */
+function longestGap(events) {
+  const stamped = events.filter(({ time }) => time);
+  const gaps = stamped.slice(1).map(({ event, time }, i) => (event === "run.resumed" ? 0 : Date.parse(time) - Date.parse(stamped[i].time)));
+  return gaps.reduce((longest, gap) => Math.max(longest, gap), 0);
 }
 
 /** The log cannot say when a killed run died, only what it wrote last. */
 function crashBefore(events, resumedAt) {
-  const before = events.slice(0, resumedAt);
-  const last = before.findLast(({ time }) => time);
-  const lastStep = before.findLast(({ event }) => STEP_EVENT.test(event));
+  const { lastSeen, during } = lastSignOfLife(events.slice(0, resumedAt));
+  const resumed = events[resumedAt].time;
+  return { lastSeen, resumed, gapMs: Date.parse(resumed) - Date.parse(lastSeen), during };
+}
+
+export function lastSignOfLife(events) {
+  const lastStep = events.findLast(({ event }) => STEP_EVENT.test(event));
   const [, step, state] = STEP_EVENT.exec(lastStep?.event) ?? [];
   return {
-    lastSeen: last?.time,
-    resumed: events[resumedAt].time,
-    gapMs: Date.parse(events[resumedAt].time) - Date.parse(last?.time),
+    lastSeen: events.findLast(({ time }) => time)?.time,
     during: state === "started" ? { step, id: lastStep.id } : null,
   };
 }
 
-/** Everything a person has to look at, as { kind, ... }. */
-function humanTasks(events, updates) {
-  const tasks = updates.flatMap((update) => {
-    if (update.status === "ready" || update.status === "already-open") return [{ kind: "review", update, url: update.pr.url }];
-    if (update.status === "held") return [{ kind: "decide", update }];
-    if (update.status === "rejected" || update.status === "failed") return [{ kind: "refused", update }];
-    if (update.status === "fixed") return [{ kind: "unfinished", update, url: update.openedPr?.url }];
-    return [];
-  });
-  for (const entry of events) {
-    if (entry.event === "folder.scanned") {
-      tasks.push(...entry.unfixable.map((problem) => ({ kind: "unfixable", folder: entry.folder, ...problem })));
-      tasks.push(...entry.errors.map(({ command, message }) => ({ kind: "check", text: `${command} in ${entry.folder}`, message })));
-    }
-    if (entry.event === "cleanup.failed") tasks.push({ kind: "check", text: `clean-up of run ${entry.abandonedRun}`, message: entry.error });
-    if (entry.event === "closed_prs.failed") tasks.push({ kind: "check", text: "the search for closed pull requests", message: entry.error });
-    if (entry.event === "run.failed") tasks.push({ kind: "check", text: "the run itself", message: entry.error });
-    if (entry.event === "log.unreadable") tasks.push({ kind: "check", text: "reading one line of the run log", message: "it is damaged" });
+/** Everything a person has to look at, as { kind, ... }. One that came up in several cycles is there once, with `times`. */
+function humanTasks({ events, updates, waiting, pullRequests }) {
+  const tasks = waiting.map(({ url, update, title, security, repo }) => ({ kind: "review", url, update, title, security, repo }));
+  for (const update of updates) {
+    const { status, security } = update;
+    if (status === "ready" && isStillOpen(update)) tasks.push({ kind: "review", update, url: update.pr.url, security });
+    if (status === "held") tasks.push({ kind: "decide", update });
+    if (status === "rejected" || status === "failed") tasks.push({ kind: "refused", update });
+    if (status === "fixed") tasks.push({ kind: "unfinished", update, url: update.openedPr?.url });
   }
-  return tasks;
+  for (const { url, title, state, gate } of pullRequests.values()) {
+    if (state === "OPEN" && gate === "failure") tasks.push({ kind: "gate", url, title });
+  }
+
+  const problems = new Map();
+  const add = (task) => {
+    const key = JSON.stringify(task);
+    problems.set(key, { ...task, times: (problems.get(key)?.times ?? 0) + 1 });
+  };
+  const check = (text, message) => add({ kind: "check", text, message });
+  for (const { event, repo, error, ...entry } of events) {
+    const where = repo ? ` of ${repo}` : "";
+    if (event === "folder.scanned") {
+      for (const problem of entry.unfixable) add({ kind: "unfixable", folder: entry.folder, repo, ...problem });
+      for (const { command, message } of entry.errors) check(`${command} in ${entry.folder}${where}`, message);
+    }
+    if (event === "cleanup.failed") check(`clean-up of run ${entry.abandonedRun}`, error);
+    if (event === "pull_requests.failed" || event === "closed_prs.failed") check(`reading the pull requests${where}`, error);
+    if (event === "target.failed") check(`a whole cycle on ${repo}`, error);
+    if (event === "run.failed") check("the run itself", error);
+    if (event === "log.unreadable") check("reading one line of the run log", "it is damaged");
+  }
+  return [...tasks, ...problems.values()];
 }

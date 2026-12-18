@@ -1,20 +1,62 @@
 import { realpathSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { parseArgs } from "node:util";
-import { githubRepo, loadConfig } from "./config.js";
+import { forTarget, githubRepo, loadConfig, repoName } from "./config.js";
+import { runNight } from "./night.js";
+import { reportFromLog } from "./report.js";
 import { runScout } from "./scout.js";
 
 const rootDir = join(import.meta.dirname, "..");
+const COMMANDS = { run: runOnce, night: runWholeNight, report: reportOnly };
 
 try {
-  const { values } = parseArgs({ options: { "dry-run": { type: "boolean" }, config: { type: "string" } } });
-  const config = loadConfig(values.config ? insideRoot(values.config) : join(rootDir, "config.json"));
-  if (values["dry-run"]) config.dryRun = true;
-  printQueue(config, await runScout({ config, rootDir }));
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: { "dry-run": { type: "boolean" }, config: { type: "string" }, run: { type: "string" } },
+  });
+  const command = COMMANDS[positionals[0] ?? "run"];
+  if (!command) throw new Error(`Unknown command. Use one of: ${Object.keys(COMMANDS).join(", ")}`);
+  await command(values);
 } catch (error) {
+  fail(error);
+}
+
+function fail(error) {
   console.error(`Nightwatch failed: ${error.message}`);
   if (error.report) printReport(error.report);
   process.exitCode = 1;
+}
+
+function configFrom(values) {
+  const config = loadConfig(values.config ? insideRoot(values.config) : join(rootDir, "config.json"));
+  return values["dry-run"] ? { ...config, dryRun: true } : config;
+}
+
+/** One run for each target, one after the other. */
+async function runOnce(values) {
+  const config = configFrom(values);
+  for (const target of config.targets) {
+    if (config.targets.length > 1) console.log(`\n== ${repoName(target)}`);
+    const targetConfig = forTarget(config, target);
+    try {
+      printQueue(targetConfig, await runScout({ config: targetConfig, rootDir }));
+    } catch (error) {
+      fail(error);
+    }
+  }
+}
+
+async function runWholeNight(values) {
+  const say = (text) => console.log(`${new Date().toLocaleTimeString("en-GB")} ${text}`);
+  const { cycles, logPath, report } = await runNight({ config: configFrom(values), rootDir, say });
+  say(`The night is over after ${cycles} cycles. Run the same command again for the next night`);
+  console.log(`Log: ${relative(process.cwd(), logPath)}`);
+  printReport(report);
+}
+
+function reportOnly({ run }) {
+  if (!run) throw new Error("Name the run: npm run report -- --run <run-id>");
+  printReport(reportFromLog({ rootDir, runId: run }));
 }
 
 /** The real path of a file in the Nightwatch folder. Refuses any other, also through `..` or a symlink. */

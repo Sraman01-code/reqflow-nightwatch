@@ -23,9 +23,9 @@ ReqFlow has three parts (backend, frontend, desktop), each with its own `package
 ## Built to survive the night
 
 - **One package update = one saved Omega step.** If the process is killed mid-run, it restarts from the last saved step and never redoes finished work (the pull-the-plug test).
-- **Unattended 6h+ runs** on my Ubuntu server.
-- **Timestamped run log** for every run in [`runs/`](runs/).
-- **Target repo is set in config**, so it can point at any Node repo, not only ReqFlow.
+- **Unattended 6h+ runs** on my Ubuntu server, from 23:00 to 07:00 by default, on Omega schedules.
+- **Timestamped run log** for every run in [`runs/`](runs/), with a heartbeat every 4 minutes.
+- **Target repos are set in config**, so it can point at any Node repos, not only ReqFlow.
 
 ## Run it
 
@@ -34,7 +34,9 @@ Requires Node.js 22.18+.
 ```sh
 npm install
 npm run scout   # dry run: scan the target, print the work queue, log what the agents would do
-npm run fix     # the real run, when config.json has "dryRun": false
+npm run fix     # one real run, when config.json has "dryRun": false
+npm run night   # the whole night shift, also with "dryRun": false
+npm run report -- --run <run-id>   # the report of a run that was killed and never continued
 npm test
 ```
 
@@ -45,12 +47,14 @@ Settings are in `config.json`:
 | Key | Meaning |
 |---|---|
 | `target` | Repo path (relative to `config.json`) or git URL. A URL with a token or password in it is refused |
-| `folders` | `"auto"` for every folder with a `package.json`, or a list such as `["backend", "frontend"]` |
-| `maxPullRequestsPerNight` | Most pull requests one run opens, including those it closes again |
-| `timeBudgetMinutes` | Items not started within this time are deferred |
+| `targets` | Instead of `target`: a list of them. A night works through them one by one in every cycle |
+| `night` | `start` and `end` in local time, and `cycleMinutes`. Default: `"23:00"`, `"07:00"` and 30 |
+| `folders` | `"auto"` for every folder with a `package.json`, or a list such as `["backend", "frontend"]`, which every target must have |
+| `maxPullRequestsPerNight` | Most pull requests one run or night opens over all targets, including those it closes again |
+| `timeBudgetMinutes` | For `npm run fix`: items not started within this time are deferred. A night has its end time instead |
 | `stepTimeoutMinutes` | Time limit for each `install`, `build` and `test` of one update, for its quality `gate`, and for the model to write the `report`. Default: 15, 15, 30, 20 and 10 |
 | `reporter.model` | `<provider>:<model>` for the report. Default: `ollama:qwen2.5:3b`. `null` writes a plain report without a model |
-| `clearRejections` | `true` forgets the rejected updates at the start of every run, so set it back to `false` afterwards. Default: `false` |
+| `clearRejections` | `true` forgets the rejected updates once at the start of every run or night, so set it back to `false` afterwards. Default: `false` |
 | `dryRun` | Look, but change nothing. `npm run scout` always sets this |
 | `npmPath` | Optional absolute path to npm. Default: the npm next to the running Node |
 | `gitPath` | Optional absolute path to git. Default: `/usr/bin/git` |
@@ -60,9 +64,27 @@ Commands are never looked up on `PATH`. If npm, git or a needed gh is not at its
 
 Risk levels: **green** is a patch, **yellow** a minor, **red** a major (including security fixes that need one).
 
+### The night shift
+
+```sh
+systemd-inhibit --what=sleep:idle:handle-lid-switch npm run night -- --config night.json
+```
+
+`systemd-inhibit` keeps the computer awake. Run it in `tmux`, so closing the terminal does not end the night.
+
+Started before the start time, it waits. Started during the night, it joins at once. Then, until the end time:
+
+- **Every `cycleMinutes`** it goes over all targets. Scout looks for newly published versions and advisories, and Gatekeeper looks again at the open `nightwatch/*` pull requests and logs which were merged, closed or got another quality gate result. It only records these, it does not act on them. Updates it already dealt with this night are not done again; one that failed to install or build gets one more try.
+- **Every 4 minutes** it logs a heartbeat that says what it is doing.
+- **A target that fails**, for example because GitHub is down, is logged and tried again in the next cycle.
+
+At the end time no new update is started. The one in progress is finished first, which can take as long as its step timeouts. Then Reporter writes one report over the whole night.
+
+Omega's durable-task schedules decide when cycles, heartbeats and the end are due. Omega has no timer of its own, so Nightwatch sets one for the next due moment. A cycle that takes longer than `cycleMinutes` is followed by the next one at once, and cycles missed while the computer was off are not made up for.
+
 ### What Fixer does
 
-A real run clones the target's current commit into `work/<run-id>/`. Your own checkout is never touched. For each queue item, Fixer:
+A real run clones the target's current commit into `work/<run-id>/` (a night into a numbered folder in there for each target). Your own checkout is never touched. For each queue item, Fixer:
 
 1. creates the branch `nightwatch/<package>-<new-version>` (plus `-<folder>` if another folder's update has that name)
 2. updates that one package with npm
@@ -83,7 +105,7 @@ It only works when `target` is a GitHub URL. Log in once with `gh auth login` an
 4. passed: marks it ready for review, with the labels `nightwatch` and the risk level
 5. failed or timed out: closes it, deletes the remote branch and logs why
 
-Red updates, and those past the limit, get a log entry but no pull request. An update that already has a pull request waiting for review is left alone. Branches with someone else's commits are never overwritten or deleted.
+Red updates, and those past the limit, get a log entry but no pull request. An update that already has a pull request waiting for review is left alone, and the report lists it with its advisories. Branches with someone else's commits are never overwritten or deleted.
 
 ### Rejected updates are remembered
 
@@ -110,7 +132,9 @@ To use an API model, set `reporter.model` to, for example, `anthropic:claude-son
 
 Run the same command again: it continues from the last finished step (branch, install, build, test, commit, push, pull request, gate or verdict) of the item it was on, or at the report, as long as the config is unchanged and the time budget has not run out. Otherwise a new run starts, and the next real run deletes the half-done branch. A draft pull request that was left open is replaced when a later run makes the same update.
 
-Only one run can be active at a time. The lock is released by the operating system when a run ends or is killed, so it never needs cleaning up.
+A night continues as the same night: same log, same report. It keeps the settings it started with. Started again after the end time, it does no more work and only writes the report. To get a report without continuing, use `npm run report -- --run <run-id>`; it needs only the log in `runs/`.
+
+Only one run or night can be active at a time. The lock is released by the operating system when a run ends or is killed, so it never needs cleaning up.
 
 ## Other AI tools used
 

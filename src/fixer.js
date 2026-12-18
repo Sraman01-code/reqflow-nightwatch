@@ -11,8 +11,9 @@ const QUIET = ["--no-audit", "--no-fund"];
  * The steps Scout runs for each queue item, in order, as { name: async (item) => item }. Each one is an
  * Omega checkpoint, and each can safely run again if it was cut off. An item that has a `status` is
  * decided, so the steps after that pass it on. No step throws: a failed Omega run could not be resumed.
+ * `known(item)` returns the status of an update that needs no work.
  */
-export function fixerSteps({ config, repo, exec, log, deadline, rejections }) {
+export function fixerSteps({ config, repo, exec, log, deadline, rejections, known }) {
   if (config.dryRun) return { plan: async (item) => planOnly(item, log) };
 
   const npm = (args, cwd, step, env = {}) =>
@@ -40,12 +41,13 @@ export function fixerSteps({ config, repo, exec, log, deadline, rejections }) {
 
   const steps = {
     async branch(item) {
-      if (Date.now() >= deadline) return { status: "deferred", reason: "time budget used up" };
+      if (log.now() >= deadline) return { status: "deferred", reason: "time budget used up" };
       await repo.reset();
       const dir = join(repo.dir, item.folder);
       const target = item.target ?? (await newestInRange(item, dir));
-      const skip = rejections.skip({ ...item, target }); // the queue could not tell before the version was known
-      if (skip) return { target, ...skip };
+      // The queue could not tell before the version was known.
+      const outcome = item.target ? undefined : await known({ ...item, target });
+      if (outcome) return { target, ...outcome };
       let branch = `${BRANCH_PREFIX}${item.name}-${target}`;
       // Another folder's update of the same package has that name already.
       if (await repo.hasBranch(branch)) branch += `-${item.folder.replace(/[^\w.-]+/g, "-").replace(/^\.$/, "root")}`;

@@ -77,8 +77,16 @@ export function workRepo({ dir, gitPath, exec }) {
       await git(["update-ref", BASE, "HEAD"]);
     },
 
-    /** False for a clone that was cut off. */
-    isComplete: () => hasRef(BASE),
+    /** Moves the base to the target's newest commit. Finished branches stay. */
+    async refresh() {
+      await this.reset();
+      await git(["fetch", "--quiet", "--depth", "1", "origin", "HEAD"]);
+      await git(["update-ref", BASE, "FETCH_HEAD"]);
+      await this.reset();
+    },
+
+    /** False for a clone that was cut off, or is not there. */
+    isComplete: async () => existsSync(join(dir, ".git")) && (await hasRef(BASE)),
 
     /** A git command that was killed leaves lock files that would block every later one. */
     removeGitLocks() {

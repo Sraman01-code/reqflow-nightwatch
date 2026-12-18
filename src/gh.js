@@ -1,6 +1,19 @@
 import { githubRepo } from "./config.js";
 
 const GH_TIMEOUT_MS = 2 * 60_000;
+const SONAR_APP = "sonarqubecloud"; // the GitHub app behind the check. A check's name alone could be anyone's
+
+/** The newest SonarQube Cloud check on a commit, as { conclusion, title }. A failed request counts as "no result yet". */
+export async function qualityGate({ gh, github, commit }) {
+  try {
+    const { check_runs: checks } = JSON.parse(await gh("api", `repos/${github}/commits/${commit}/check-runs?per_page=100`));
+    const [newest] = checks.filter(({ app }) => app?.slug === SONAR_APP).sort((a, b) => b.id - a.id);
+    if (!newest) return { title: "no check" };
+    return { conclusion: newest.conclusion, title: newest.output?.title ?? newest.status };
+  } catch (error) {
+    return { title: error.message };
+  }
+}
 
 /** Returns gh(...args), which runs the GitHub CLI on the target's repo and returns what it prints, or throws. */
 export function githubCli({ config, repo, exec }) {

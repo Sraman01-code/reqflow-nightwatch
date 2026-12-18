@@ -51,8 +51,27 @@ test("a target with a token or password is refused, and the error does not repea
     assert.throws(() => load({ target }), ({ message }) => /must not contain a token/.test(message) && !message.includes("s3cret"));
   }
   for (const target of ["https://github.com/a/b.git", "ssh://git@github.com/a/b", "git@github.com:a/b.git"]) {
-    assert.equal(load({ target }).target, target);
+    assert.deepEqual(load({ target }).targets, [target]);
   }
+});
+
+test("targets takes a list, and target still takes one", (t) => {
+  const { dir, load } = setup(t);
+  const list = ["https://github.com/a/b", "./local"];
+  assert.deepEqual(load({ target: undefined, targets: list }).targets, [list[0], join(dir, "local")]);
+  assert.throws(() => load({ targets: list }), /not both/);
+  assert.throws(() => load({ target: undefined, targets: [] }), /"targets" must be a list/);
+  assert.throws(() => load({ target: undefined, targets: [list[0], "https://github.com/A/b.git"] }), /the same repo twice/);
+  assert.throws(() => load({ target: undefined, targets: ["https://s3cret@github.com/a/b"] }), /must not contain a token/);
+});
+
+test("the night has default times, and they are checked", (t) => {
+  const { load } = setup(t);
+  assert.deepEqual(load({}).night, { start: "23:00", end: "07:00", cycleMinutes: 30 });
+  assert.equal(load({ night: { end: "06:30" } }).night.end, "06:30");
+  for (const start of ["24:00", "9:00", 23]) assert.throws(() => load({ night: { start } }), /"night.start" must be a time/);
+  assert.throws(() => load({ night: { start: "07:00" } }), /must differ/);
+  assert.throws(() => load({ night: { cycleMinutes: 0 } }), /"night.cycleMinutes" must be from 1/);
 });
 
 test("an error about invalid JSON does not quote the file", (t) => {

@@ -1,6 +1,10 @@
 const RISKS = ["green", "yellow", "red"];
 const SEVERITIES = ["info", "low", "moderate", "high", "critical"];
 
+/** The worst severity in a list of advisories, or null. */
+export const worstOf = (advisories = []) =>
+  advisories.map(({ severity }) => severity).sort((a, b) => SEVERITIES.indexOf(b) - SEVERITIES.indexOf(a))[0] ?? null;
+
 /** "major", "minor" or "patch", or null when `to` is not a newer registry version than `from`. */
 export function bumpType(from, to) {
   const [a, b] = [from, to].map((version) => /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? "")?.slice(1).map(Number));

@@ -5,12 +5,14 @@ import { isGitUrl } from "./config.js";
 /**
  * Returns the folder to scan. A dry run reads a local target in place. Otherwise the target is cloned
  * into `repo`, so Fixer updates the very commit Scout scanned and never touches the target itself.
+ * A later cycle of the same night only fetches what is new.
  */
 export async function prepareRepo({ target, dryRun }, repo) {
   const isLocal = !isGitUrl(target);
   if (isLocal && !existsSync(target)) throw new Error(`Target repo not found: ${target}`);
   if (isLocal && dryRun) return target;
-  await repo.clone(target);
+  if (await repo.isComplete()) await repo.refresh();
+  else await repo.clone(target);
   return repo.dir;
 }
 

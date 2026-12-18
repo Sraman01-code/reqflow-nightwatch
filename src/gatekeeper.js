@@ -1,13 +1,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { githubRepo } from "./config.js";
 import { updateTitle } from "./fixer.js";
-import { githubCli } from "./gh.js";
+import { githubCli, qualityGate } from "./gh.js";
 import { CLOSED, REPLACED, UNFINISHED } from "./rejections.js";
 import { AUTHOR_EMAIL } from "./work-repo.js";
 
 const LABEL = "nightwatch";
 const LABEL_COLORS = { [LABEL]: "5319e7", green: "0e8a16", yellow: "fbca04" };
-const SONAR_APP = "sonarqubecloud"; // the GitHub app behind the check. A check's name alone could be anyone's
 const POLL_MS = 15_000;
 const PR_FIELDS = "number,url,state,isDraft,isCrossRepository,headRefOid,labels";
 
@@ -42,10 +41,10 @@ export function gatekeeperSteps({ config, repo, exec, log, rejections }) {
 
   const steps = {
     async push(item) {
-      const { id, risk, branch, commit } = item;
+      const { risk, branch, commit } = item;
       if (risk === "red") return decided("held", "Major update: a human has to decide");
-      const opened = new Set(log.read("open_pr.finished").map((event) => event.id));
-      opened.delete(id);
+      const isOther = ({ repo: target, pr }) => target !== log.context.repo || pr.branch !== branch;
+      const opened = new Set(log.read("open_pr.finished").filter(isOther).map(({ pr }) => pr.url));
       if (opened.size >= config.maxPullRequestsPerNight) {
         return decided("held", `The limit of ${config.maxPullRequestsPerNight} pull requests per night is reached`);
       }
@@ -68,15 +67,15 @@ export function gatekeeperSteps({ config, repo, exec, log, rejections }) {
     async open_pr(item) {
       const existing = await pullRequestOf(item); // from before this run was killed
       const { number, url } = existing ?? (await openDraft(item));
-      return { pr: { number, url, openedAt: Date.now() } };
+      return { pr: { number, url, branch: item.branch, openedAt: log.now() } };
     },
 
     async gate({ commit, pr }) {
       const minutes = config.stepTimeoutMinutes.gate;
       const giveUpAt = pr.openedAt + minutes * 60_000;
       for (;;) {
-        const left = giveUpAt - Date.now();
-        const { conclusion, title } = await sonarCheck(commit);
+        const left = giveUpAt - log.now();
+        const { conclusion, title } = await qualityGate({ gh, github, commit });
         if (conclusion === "success") return decided("passed", title);
         if (conclusion === "failure") return decided("failed", title);
         if (left <= 0) return decided("timeout", `No quality gate result within ${minutes} minutes (last seen: ${title})`);
@@ -118,18 +117,6 @@ export function gatekeeperSteps({ config, repo, exec, log, rejections }) {
     return { number: Number(number), url };
   }
 
-  /** The newest SonarQube Cloud check on a commit. A failed request counts as "no result yet". */
-  async function sonarCheck(commit) {
-    try {
-      const { check_runs: checks } = JSON.parse(await gh("api", `repos/${github}/commits/${commit}/check-runs?per_page=100`));
-      const [newest] = checks.filter(({ app }) => app?.slug === SONAR_APP).sort((a, b) => b.id - a.id);
-      if (!newest) return { title: "no check" };
-      return { conclusion: newest.conclusion, title: newest.output?.title ?? newest.status };
-    } catch (error) {
-      return { title: error.message };
-    }
-  }
-
   async function release({ commit, pr, risk }) {
     const number = String(pr.number);
     if ((await stateOf(pr, commit)) !== "OPEN") throw new Error(`Someone else closed ${pr.url}`);
@@ -166,7 +153,7 @@ export function gatekeeperSteps({ config, repo, exec, log, rejections }) {
 const decided = (result, reason) => ({ gate: { result, reason } });
 
 /** Left behind by a killed run that was not continued. One that passed the gate is not a draft, or has the label. */
-const isUnjudged = ({ isDraft, labels }) => isDraft && !labels.some(({ name }) => name === LABEL);
+export const isUnjudged = ({ isDraft, labels }) => isDraft && !labels.some(({ name }) => name === LABEL);
 
 /** Never throws: a failed Omega run could not be resumed. An error goes to `verdict`, which cleans up. */
 const recorded = (name, work, log) => async (item) => {

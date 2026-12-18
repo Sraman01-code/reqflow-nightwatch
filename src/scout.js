@@ -1,35 +1,24 @@
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
-import { basename, join } from "node:path";
+import { mkdirSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import {
-  createOmega,
-  createWorkflowCheckpointer,
-  defineWorkflow,
-  FileWorkflowRunStore,
-  mapStep,
-  toolStep,
-  WORKFLOW_CHECKPOINT_RUNNING_METADATA_KEY as STILL_RUNNING,
-  workflowEdge,
-  workflowRunStoreToolJournal,
-} from "@future-agi/omega-core";
+import { defineWorkflow, mapStep, toolStep, workflowEdge } from "@future-agi/omega-core";
+import { githubRepo } from "./config.js";
 import { fixerSteps } from "./fixer.js";
 import { gatekeeperSteps } from "./gatekeeper.js";
 import { githubCli } from "./gh.js";
 import { scanFolder } from "./npm-scan.js";
 import { step } from "./omega-step.js";
-import { createRunner, stopLeftover } from "./processes.js";
+import { nightwatchPullRequests } from "./pull-requests.js";
 import { buildQueue } from "./queue.js";
 import { importClosed, openRejections } from "./rejections.js";
 import { writeReport } from "./report.js";
 import { reporterProviders, reporterSteps } from "./reporter.js";
 import { createRunLog } from "./run-log.js";
-import { acquireRunLock } from "./run-lock.js";
-import { githubRepo } from "./config.js";
+import { newRunId, openSession, rejectionsPathOf, RUN_ID, stateDirOf, withRunLock } from "./session.js";
 import { findPackageFolders, prepareRepo } from "./target.js";
-import { workRepo } from "./work-repo.js";
+import { outputOf, runThread, savedThread } from "./thread.js";
 
-const RUN_ID = /^\d{4}-\d\d-\d\dT[\d-]+Z$/;
-const OUTPUT_TAIL = 2000; // characters of each command's output kept in the log
+const MAX_TRIES_PER_NIGHT = 2; // for an update that fails for a reason that may pass, such as a network error
 
 /**
  * Scans the target, runs Fixer and Gatekeeper on each queue item and Reporter at the end, or continues the last
@@ -37,49 +26,37 @@ const OUTPUT_TAIL = 2000; // characters of each command's output kept in the log
  * Every folder scan and every step of every item is its own Omega checkpoint, so a continued run
  * skips the finished ones. Only one run can be active at a time.
  */
-export async function runScout({ config, rootDir }) {
-  const stateDir = join(rootDir, ".omega", "scout");
-  mkdirSync(stateDir, { recursive: true });
-  const releaseLock = acquireRunLock(join(stateDir, "run.lock"));
-  try {
-    return await runLocked({ config, rootDir, stateDir });
-  } finally {
-    releaseLock();
-  }
+export function runScout({ config, rootDir }) {
+  return withRunLock(rootDir, () => runLocked({ config, rootDir, stateDir: stateDirOf(rootDir) }));
 }
 
 async function runLocked({ config, rootDir, stateDir }) {
-  const pidFile = join(stateDir, "child.json");
-  const stoppedLeftover = await stopLeftover(pidFile);
-
   const unfinished = await findUnfinishedRun(stateDir, config);
-  const input = unfinished ?? { runId: new Date().toISOString().replace(/[:.]/g, "-"), startedAt: Date.now(), config };
-  const { runId } = input;
+  const input = unfinished ?? { runId: newRunId(Date.now()), startedAt: Date.now(), config };
+  const { runId, startedAt } = input;
   const log = createRunLog(join(rootDir, "runs"), runId);
   log(unfinished ? "run.resumed" : "run.started", { config });
-  if (stoppedLeftover) log("leftover.stopped");
 
-  const run = createRunner(pidFile);
-  const exec = async (path, args, options) => {
-    const { output, stdout, ...result } = await run(path, args, options);
-    const command = [basename(path), ...(options.shownArgs ?? args)].join(" ");
-    log("command", { command, cwd: options.cwd, ...result, output: output.slice(-OUTPUT_TAIL) });
-    return { ...result, output, stdout };
-  };
-  const workDir = join(rootDir, "work");
-  const openRepo = (id) => workRepo({ dir: join(workDir, id), gitPath: config.gitPath, exec });
-  const repo = openRepo(runId);
+  const { execWith, openRepo } = await openSession({ rootDir, config, log });
+  const repo = openRepo("");
   repo.removeGitLocks();
-  if (!config.dryRun) await cleanAbandonedRuns({ workDir, runId, openRepo, log });
-
-  const store = new FileWorkflowRunStore(join(stateDir, `${runId}.json`));
-  const providers = reporterProviders({ config, log });
-  const app = createOmega({ journal: workflowRunStoreToolJournal(store, runId), providers });
-  const rejections = openRejections({ path: join(stateDir, "..", "rejections.json"), target: config.target, dryRun: config.dryRun, log });
   const reportsDir = join(rootDir, "reports");
-  const workflow = scoutWorkflow({ input, log, repo, exec, rejections, reportsDir });
+  mkdirSync(stateDir, { recursive: true });
+  const deadline = startedAt + config.timeBudgetMinutes * 60_000;
+  const steps = targetSteps({ config, log, repo, exec: execWith(log), deadline, rejectionsPath: rejectionsPathOf(rootDir) });
   try {
-    return await runWorkflow({ app, store, input, log, workflow });
+    const run = await runThread({
+      storePath: join(stateDir, `${runId}.json`),
+      threadId: runId,
+      workflow: defineWorkflow({ name: "scout", steps: [...steps, ...reporterSteps({ config, log, reportsDir })] }),
+      input,
+      log,
+      providers: reporterProviders({ config, log }),
+    });
+    const report = config.dryRun ? null : outputOf(run, "report").content;
+    const result = { runId, logPath: log.path, scans: outputOf(run, "scan"), items: outputOf(run, "items"), report };
+    log("run.finished", { items: result.items.length });
+    return result;
   } catch (error) {
     log("run.failed", { error: error.message });
     if (config.dryRun) throw error;
@@ -88,26 +65,13 @@ async function runLocked({ config, rootDir, stateDir }) {
   }
 }
 
-async function runWorkflow({ app, store, input, log, workflow }) {
-  const { runId } = input;
-  const run = await app.runWorkflow(workflow, input, {
-    threadId: runId,
-    checkpointer: createWorkflowCheckpointer({ store }),
-    onEvent: ({ kind, checkpoint }) => {
-      if (kind === "workflow.checkpointed") log("checkpoint", { checkpointId: checkpoint.id });
-    },
-  });
-
-  if (run.status !== "succeeded") throw new Error(run.output?.error ?? `Run ended as ${run.status}`);
-  const outputOf = (nodeId) => run.steps.findLast((done) => done.nodeId === nodeId).output;
-  const report = input.config.dryRun ? null : outputOf("report").content;
-  const result = { runId, logPath: log.path, scans: outputOf("scan"), items: outputOf("items"), report };
-  log("run.finished", { items: result.items.length });
-  return result;
-}
-
-function scoutWorkflow({ input: { startedAt, config }, log, repo, exec, rejections, reportsDir }) {
-  const deadline = startedAt + config.timeBudgetMinutes * 60_000;
+/** The workflow steps that take one target from a fresh clone to judged pull requests. */
+export function targetSteps({ config, log, repo, exec, deadline, rejectionsPath }) {
+  const github = githubRepo(config.target);
+  const gh = github && githubCli({ config, repo, exec });
+  const pullRequests = github && nightwatchPullRequests({ gh, github, log });
+  const rejections = openRejections({ path: rejectionsPath, target: config.target, dryRun: config.dryRun, log });
+  const known = async (item) => handledTonight(log, item) ?? (await pullRequests?.waitingFor(item)) ?? rejections.skip(item);
 
   const prepare = step("prepare", "Get the target repo and list its package folders", async () => {
     const repoDir = await prepareRepo(config, repo);
@@ -117,6 +81,8 @@ function scoutWorkflow({ input: { startedAt, config }, log, repo, exec, rejectio
     return folders.map((folder) => ({ folder, dir: join(repoDir, folder) }));
   });
 
+  const check = step("check_pull_requests", "Look again at the open pull requests", () => pullRequests.check());
+
   const scan = step("scan_folder", "Run npm outdated and npm audit in one folder", async ({ folder, dir }) => {
     const result = await scanFolder(folder, dir, { exec, npmPath: config.npmPath });
     const { outdated, fixes, unfixable, errors } = result;
@@ -125,29 +91,46 @@ function scoutWorkflow({ input: { startedAt, config }, log, repo, exec, rejectio
   });
 
   const queue = step("build_queue", "Turn the scans into a queue with risk levels", async ({ scans }) => {
-    if (config.clearRejections) rejections.clear();
+    const isCleared = log.read("rejections.cleared").some(({ repo: target }) => target === log.context.repo);
+    if (config.clearRejections && !isCleared) rejections.clear();
     const found = buildQueue(scans);
-    if (found.length > 0 && githubRepo(config.target)) {
-      await importClosed({ gh: githubCli({ config, repo, exec }), items: found, rejections, log });
+    if (found.length > 0 && github) {
+      await importClosed({ gh, prs: (await pullRequests.list()) ?? [], items: found, rejections, log });
     }
-    const items = found.map((item) => ({ ...item, ...rejections.skip(item) }));
-    log("queue.built", { items: items.length, skipped: items.filter(({ status }) => status === "skipped").length });
-    return items;
+    const items = [];
+    for (const item of found) items.push({ ...item, ...(await known(item)) });
+    const fresh = items.filter(({ status }) => status !== "repeat");
+    const skipped = fresh.filter(({ status }) => status === "skipped").length;
+    log("queue.built", { items: fresh.length, skipped, handledBefore: items.length - fresh.length });
+    return fresh;
   });
 
-  const fixer = fixerSteps({ config, repo, exec, log, deadline, rejections });
+  const fixer = fixerSteps({ config, repo, exec, log, deadline, rejections, known });
   const gatekeeper = gatekeeperSteps({ config, repo, exec, log, rejections });
+  return [
+    toolStep("prepare", prepare),
+    ...(github ? [toolStep("check", check, { arguments: {} })] : []),
+    forEach("scan", [toolStep("scan_folder", scan)], "nodes.prepare.content"),
+    toolStep("queue", queue, { arguments: { scans: "{{nodes.scan}}" } }),
+    forEach("items", chain({ fixer, gatekeeper }), "nodes.queue.content"),
+  ];
+}
 
-  return defineWorkflow({
-    name: "scout",
-    steps: [
-      toolStep("prepare", prepare),
-      forEach("scan", [toolStep("scan_folder", scan)], "nodes.prepare.content"),
-      toolStep("queue", queue, { arguments: { scans: "{{nodes.scan}}" } }),
-      forEach("items", chain({ fixer, gatekeeper }), "nodes.queue.content"),
-      ...reporterSteps({ config, log, reportsDir }),
-    ],
-  });
+/**
+ * An update that an earlier cycle of this night dealt with is not done again. One that failed, but was not
+ * rejected for good, gets a second try. Read from the log, so it also holds after a kill.
+ */
+function handledTonight(log, { id, target }) {
+  if (!target) return undefined;
+  const events = log.all().filter((entry) => entry.repo === log.context.repo && entry.id === id);
+  const ended = events.filter(({ event, target: version }) => event.startsWith("item.") && version === target);
+  const outcomes = [...new Map(ended.map(({ cycle, event }) => [cycle, event])).values()].filter(
+    (event) => event !== "item.deferred" && event !== "item.repeat",
+  );
+  const failed = outcomes.filter((event) => event === "item.failed").length;
+  const isRejected = events.some(({ event, version }) => event === "rejection.saved" && version === target);
+  const isDone = outcomes.length > failed || failed >= MAX_TRIES_PER_NIGHT || (failed > 0 && isRejected);
+  return isDone ? { status: "repeat", reason: "Handled earlier this night" } : undefined;
 }
 
 /** Workflow steps that hand an item from one function to the next, through all agents' steps in order. */
@@ -171,25 +154,6 @@ const forEach = (id, steps, inputFrom) => {
   });
 };
 
-/** A killed run that is not continued can leave an update half done. Its finished branches stay. */
-async function cleanAbandonedRuns({ workDir, runId, openRepo, log }) {
-  if (!existsSync(workDir)) return;
-  for (const id of readdirSync(workDir).filter((name) => RUN_ID.test(name) && name !== runId)) {
-    const repo = openRepo(id);
-    try {
-      repo.removeGitLocks();
-      if (await repo.isComplete()) {
-        const deleted = await repo.reset();
-        if (deleted.length > 0) log("branch.deleted", { abandonedRun: id, branches: deleted });
-      } else {
-        rmSync(repo.dir, { recursive: true, force: true });
-      }
-    } catch (error) {
-      log("cleanup.failed", { abandonedRun: id, error: error.message });
-    }
-  }
-}
-
 /**
  * The input of the newest run with this config, if it was killed and still has time left.
  * Dry runs in between do not count. A real run with another config does: it cleaned up the killed one's work.
@@ -198,15 +162,15 @@ async function findUnfinishedRun(stateDir, config) {
   // Omega writes <runId>.json when a run ends. A killed run has only <runId>.json.checkpoints.jsonl.
   const runIds = new Set(readdirSync(stateDir).map((file) => file.split(".")[0]));
   for (const runId of [...runIds].filter((id) => RUN_ID.test(id)).sort((a, b) => b.localeCompare(a))) {
-    const [record] = await new FileWorkflowRunStore(join(stateDir, `${runId}.json`)).list();
-    const input = record?.input.input;
-    if (!input) continue;
+    const saved = await savedThread(join(stateDir, `${runId}.json`));
+    if (!saved?.input) continue;
+    const { input, wasKilled } = saved;
     if (!isDeepStrictEqual(input.config, config)) {
       if (input.config.dryRun) continue;
       return undefined;
     }
     const timeLeft = input.startedAt + config.timeBudgetMinutes * 60_000 > Date.now();
-    return timeLeft && record.status === "failed" && record.metadata?.[STILL_RUNNING] ? input : undefined;
+    return timeLeft && wasKilled ? input : undefined;
   }
   return undefined;
 }
