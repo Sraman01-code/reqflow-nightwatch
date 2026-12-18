@@ -7,7 +7,6 @@ import {
   defineWorkflow,
   FileWorkflowRunStore,
   mapStep,
-  tool,
   toolStep,
   WORKFLOW_CHECKPOINT_RUNNING_METADATA_KEY as STILL_RUNNING,
   workflowEdge,
@@ -15,11 +14,17 @@ import {
 } from "@future-agi/omega-core";
 import { fixerSteps } from "./fixer.js";
 import { gatekeeperSteps } from "./gatekeeper.js";
+import { githubCli } from "./gh.js";
 import { scanFolder } from "./npm-scan.js";
+import { step } from "./omega-step.js";
 import { createRunner, stopLeftover } from "./processes.js";
 import { buildQueue } from "./queue.js";
+import { importClosed, openRejections } from "./rejections.js";
+import { writeReport } from "./report.js";
+import { reporterProviders, reporterSteps } from "./reporter.js";
 import { createRunLog } from "./run-log.js";
 import { acquireRunLock } from "./run-lock.js";
+import { githubRepo } from "./config.js";
 import { findPackageFolders, prepareRepo } from "./target.js";
 import { workRepo } from "./work-repo.js";
 
@@ -27,7 +32,8 @@ const RUN_ID = /^\d{4}-\d\d-\d\dT[\d-]+Z$/;
 const OUTPUT_TAIL = 2000; // characters of each command's output kept in the log
 
 /**
- * Scans the target and runs Fixer, then Gatekeeper on each queue item, or continues the last run if it was killed.
+ * Scans the target, runs Fixer and Gatekeeper on each queue item and Reporter at the end, or continues the last
+ * run if it was killed.
  * Every folder scan and every step of every item is its own Omega checkpoint, so a continued run
  * skips the finished ones. Only one run can be active at a time.
  */
@@ -67,8 +73,19 @@ async function runLocked({ config, rootDir, stateDir }) {
   if (!config.dryRun) await cleanAbandonedRuns({ workDir, runId, openRepo, log });
 
   const store = new FileWorkflowRunStore(join(stateDir, `${runId}.json`));
-  const app = createOmega({ journal: workflowRunStoreToolJournal(store, runId) });
-  return await runWorkflow({ app, store, input, log, workflow: scoutWorkflow({ input, log, repo, exec }) });
+  const providers = reporterProviders({ config, log });
+  const app = createOmega({ journal: workflowRunStoreToolJournal(store, runId), providers });
+  const rejections = openRejections({ path: join(stateDir, "..", "rejections.json"), target: config.target, dryRun: config.dryRun, log });
+  const reportsDir = join(rootDir, "reports");
+  const workflow = scoutWorkflow({ input, log, repo, exec, rejections, reportsDir });
+  try {
+    return await runWorkflow({ app, store, input, log, workflow });
+  } catch (error) {
+    log("run.failed", { error: error.message });
+    if (config.dryRun) throw error;
+    log("reporter.fallback", { reason: "the run failed" });
+    throw Object.assign(error, { report: writeReport({ log, reportsDir }) });
+  }
 }
 
 async function runWorkflow({ app, store, input, log, workflow }) {
@@ -81,18 +98,15 @@ async function runWorkflow({ app, store, input, log, workflow }) {
     },
   });
 
-  if (run.status !== "succeeded") {
-    const error = run.output?.error ?? `Run ended as ${run.status}`;
-    log("run.failed", { error });
-    throw new Error(error);
-  }
-  const outputOf = (nodeId) => run.steps.findLast((step) => step.nodeId === nodeId).output;
-  const result = { runId, logPath: log.path, scans: outputOf("scan"), items: outputOf("items") };
+  if (run.status !== "succeeded") throw new Error(run.output?.error ?? `Run ended as ${run.status}`);
+  const outputOf = (nodeId) => run.steps.findLast((done) => done.nodeId === nodeId).output;
+  const report = input.config.dryRun ? null : outputOf("report").content;
+  const result = { runId, logPath: log.path, scans: outputOf("scan"), items: outputOf("items"), report };
   log("run.finished", { items: result.items.length });
   return result;
 }
 
-function scoutWorkflow({ input: { startedAt, config }, log, repo, exec }) {
+function scoutWorkflow({ input: { startedAt, config }, log, repo, exec, rejections, reportsDir }) {
   const deadline = startedAt + config.timeBudgetMinutes * 60_000;
 
   const prepare = step("prepare", "Get the target repo and list its package folders", async () => {
@@ -111,13 +125,18 @@ function scoutWorkflow({ input: { startedAt, config }, log, repo, exec }) {
   });
 
   const queue = step("build_queue", "Turn the scans into a queue with risk levels", async ({ scans }) => {
-    const items = buildQueue(scans);
-    log("queue.built", { items: items.length });
+    if (config.clearRejections) rejections.clear();
+    const found = buildQueue(scans);
+    if (found.length > 0 && githubRepo(config.target)) {
+      await importClosed({ gh: githubCli({ config, repo, exec }), items: found, rejections, log });
+    }
+    const items = found.map((item) => ({ ...item, ...rejections.skip(item) }));
+    log("queue.built", { items: items.length, skipped: items.filter(({ status }) => status === "skipped").length });
     return items;
   });
 
-  const fixer = fixerSteps({ config, repo, exec, log, deadline });
-  const gatekeeper = gatekeeperSteps({ config, repo, exec, log });
+  const fixer = fixerSteps({ config, repo, exec, log, deadline, rejections });
+  const gatekeeper = gatekeeperSteps({ config, repo, exec, log, rejections });
 
   return defineWorkflow({
     name: "scout",
@@ -126,18 +145,10 @@ function scoutWorkflow({ input: { startedAt, config }, log, repo, exec }) {
       forEach("scan", [toolStep("scan_folder", scan)], "nodes.prepare.content"),
       toolStep("queue", queue, { arguments: { scans: "{{nodes.scan}}" } }),
       forEach("items", chain({ fixer, gatekeeper }), "nodes.queue.content"),
+      ...reporterSteps({ config, log, reportsDir }),
     ],
   });
 }
-
-const step = (name, description, execute) =>
-  tool({
-    name,
-    description,
-    inputSchema: { type: "object" },
-    annotations: { idempotent: true }, // lets Omega re-run a step that was cut off
-    execute,
-  });
 
 /** Workflow steps that hand an item from one function to the next, through all agents' steps in order. */
 const chain = (agents) =>

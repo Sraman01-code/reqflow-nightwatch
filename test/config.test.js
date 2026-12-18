@@ -31,10 +31,18 @@ test("npm defaults to the one next to the running Node", (t) => {
 
 test("step timeouts have defaults, can be set one by one, and are checked", (t) => {
   const { load } = setup(t);
-  assert.deepEqual(load({}).stepTimeoutMinutes, { install: 15, build: 15, test: 30, gate: 20 });
+  assert.deepEqual(load({}).stepTimeoutMinutes, { install: 15, build: 15, test: 30, gate: 20, report: 10 });
   assert.equal(load({ stepTimeoutMinutes: { test: 45 } }).stepTimeoutMinutes.test, 45);
   assert.throws(() => load({ stepTimeoutMinutes: { test: 0 } }), /"stepTimeoutMinutes.test" must be above 0/);
   assert.throws(() => load({ stepTimeoutMinutes: { tset: 5 } }), /unknown step/);
+});
+
+test("the Reporter model is local by default, and can be another provider's or none", (t) => {
+  const { load } = setup(t);
+  assert.deepEqual(load({}).reporter, { model: "ollama:qwen2.5:3b" });
+  for (const model of ["anthropic:claude-sonnet-4-6", null]) assert.deepEqual(load({ reporter: { model } }).reporter, { model });
+  for (const model of ["qwen2.5", "", 5]) assert.throws(() => load({ reporter: { model } }), /"reporter.model" must be/);
+  assert.throws(() => load({ clearRejections: "yes" }), /"clearRejections" must be true or false/);
 });
 
 test("a target with a token or password is refused, and the error does not repeat it", (t) => {

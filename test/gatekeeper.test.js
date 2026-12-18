@@ -154,7 +154,7 @@ test("a dry run only logs what Gatekeeper would do", (t) => {
   const npm = { outdated: { backend: { a: newer("1.0.1"), major: newer("2.0.0") } } };
   const box = sandbox(t, npm, { gh: {}, changes: { dryRun: true } });
   assert.deepEqual(outcomes(resultOf(box.run())), ["a planned", "major planned"]);
-  assert.deepEqual([box.ghCalls(), box.pushes()], [[], []]);
+  assert.deepEqual([box.ghCalls(), box.pushes()], [["pr list"], []], "only looks for closed pull requests");
   const [a, major] = box.events().filter(({ event }) => event === "pull_request.planned");
   assert.match(a.would[0], /open a draft pull request/);
   assert.match(major.would[0], /no pull request/);

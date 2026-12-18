@@ -3,6 +3,7 @@ import { basename, dirname, join } from "node:path";
 import { npmEnv } from "./commands.js";
 import { BASE, BRANCH_PREFIX } from "./work-repo.js";
 
+const MAX_REASON = 1500; // characters of a failed command's output
 const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json"];
 const QUIET = ["--no-audit", "--no-fund"];
 
@@ -11,7 +12,7 @@ const QUIET = ["--no-audit", "--no-fund"];
  * Omega checkpoint, and each can safely run again if it was cut off. An item that has a `status` is
  * decided, so the steps after that pass it on. No step throws: a failed Omega run could not be resumed.
  */
-export function fixerSteps({ config, repo, exec, log, deadline }) {
+export function fixerSteps({ config, repo, exec, log, deadline, rejections }) {
   if (config.dryRun) return { plan: async (item) => planOnly(item, log) };
 
   const npm = (args, cwd, step, env = {}) =>
@@ -20,15 +21,18 @@ export function fixerSteps({ config, repo, exec, log, deadline }) {
       env: { ...npmEnv(), ...env },
       timeoutMs: config.stepTimeoutMinutes[step] * 60_000,
     });
-  const mustPass = (command, { exitCode, timedOut, output }) => {
-    if (timedOut) throw new Error(`${command} timed out`);
-    if (exitCode !== 0) throw new Error(`${command} exited with ${exitCode}\n${output.trim().slice(-500)}`);
+  const mustPass = (command, { exitCode, timedOut, output }, onFailure = () => {}) => {
+    if (!timedOut && exitCode === 0) return;
+    const failure = timedOut ? `${command} timed out` : `${command} exited with ${exitCode}`;
+    onFailure(failure);
+    throw new Error(`${failure}\n${lastLines(output)}`.trim());
   };
-  const runScript = (script, env) => async (item) => {
+  const runScript = (script, env, onFailure) => async (item) => {
     const dir = join(repo.dir, item.folder);
     let result = "no script";
     if (hasScript(dir, script)) {
-      mustPass(`npm run ${script}`, await npm(["run", script], dir, script, env));
+      const done = await npm(["run", script], dir, script, env);
+      mustPass(`npm run ${script}`, done, (failure) => onFailure?.(item, failure));
       result = "passed";
     }
     return { checks: { ...item.checks, [script]: result } };
@@ -40,6 +44,8 @@ export function fixerSteps({ config, repo, exec, log, deadline }) {
       await repo.reset();
       const dir = join(repo.dir, item.folder);
       const target = item.target ?? (await newestInRange(item, dir));
+      const skip = rejections.skip({ ...item, target }); // the queue could not tell before the version was known
+      if (skip) return { target, ...skip };
       let branch = `${BRANCH_PREFIX}${item.name}-${target}`;
       // Another folder's update of the same package has that name already.
       if (await repo.hasBranch(branch)) branch += `-${item.folder.replace(/[^\w.-]+/g, "-").replace(/^\.$/, "root")}`;
@@ -66,7 +72,8 @@ export function fixerSteps({ config, repo, exec, log, deadline }) {
     },
 
     build: runScript("build"),
-    test: runScript("test", { CI: "true" }), // some test runners wait for file changes without it
+    // Some test runners wait for file changes without CI. A version that fails the tests is not tried again.
+    test: runScript("test", { CI: "true" }, rejections.add),
 
     async commit(item) {
       const current = await repo.git(["symbolic-ref", "--short", "HEAD"]);
@@ -110,6 +117,10 @@ export function fixerSteps({ config, repo, exec, log, deadline }) {
 }
 
 function planOnly(item, log) {
+  if (item.status) {
+    log(`item.${item.status}`, item);
+    return item;
+  }
   const version = item.target ?? "<newest in range>";
   const would = [
     `create branch ${BRANCH_PREFIX}${item.name}-${version}`,
@@ -120,6 +131,14 @@ function planOnly(item, log) {
   const result = { ...item, status: "planned" };
   log("item.planned", { ...result, would });
   return result;
+}
+
+/** The end of a command's output, in whole lines. */
+function lastLines(output) {
+  const text = output.trim();
+  if (text.length <= MAX_REASON) return text;
+  const end = text.slice(-MAX_REASON);
+  return end.slice(end.indexOf("\n") + 1);
 }
 
 const recorded = (name, work, log) => async (item) => {
@@ -172,6 +191,12 @@ const readManifest = (dir) => JSON.parse(readFileSync(join(dir, "package.json"),
 export function updateTitle({ name, current, target, folder }) {
   const where = folder === "." ? "" : ` in ${folder}`;
   return `Update ${name} from ${current ?? "an older version"} to ${target}${where}`;
+}
+
+/** The { name, target, folder } in such a title, or undefined for another title. */
+export function parseUpdateTitle(title = "") {
+  const [, name, target, folder = "."] = /^Update (\S+) from .+? to (\S+)(?: in (.+))?$/.exec(title) ?? [];
+  return name && { name, target, folder };
 }
 
 function commitMessage(item) {

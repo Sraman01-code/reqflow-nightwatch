@@ -13,6 +13,7 @@ try {
   printQueue(config, await runScout({ config, rootDir }));
 } catch (error) {
   console.error(`Nightwatch failed: ${error.message}`);
+  if (error.report) printReport(error.report);
   process.exitCode = 1;
 }
 
@@ -23,13 +24,17 @@ function insideRoot(file) {
   return path;
 }
 
+function printReport({ markdown, html }) {
+  console.log(`Report: ${relative(process.cwd(), markdown)} and ${relative(process.cwd(), html)}`);
+}
+
 function outcome({ status, branch, reason, pr }) {
   if (status === "planned") return "";
   if (status === "ready") return `ready for review: ${pr.url}`;
   return status === "fixed" ? `fixed: ${branch}` : `${status}: ${reason.split("\n")[0]}`;
 }
 
-function printQueue(config, { runId, logPath, scans, items }) {
+function printQueue(config, { runId, logPath, scans, items, report }) {
   console.log(`Nightwatch ${runId}${config.dryRun ? " (dry run)" : ""}`);
   console.log(`Folders: ${scans.map(({ folder }) => folder).join(", ")}\n`);
 
@@ -52,6 +57,7 @@ function printQueue(config, { runId, logPath, scans, items }) {
   if (!githubRepo(config.target)) console.log("No pull requests: the target is not a GitHub URL.");
   if (!config.dryRun) console.log(`Branches are in: ${relative(process.cwd(), join(rootDir, "work", runId))}`);
   console.log(`Log: ${relative(process.cwd(), logPath)}`);
+  if (report) printReport(report);
 
   // An empty queue means nothing if the checks could not run.
   if (scans.every(({ errors }) => errors.some(({ command }) => command === "npm outdated"))) process.exitCode = 1;

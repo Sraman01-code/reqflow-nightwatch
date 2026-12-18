@@ -17,8 +17,15 @@ const git = (...gitArgs) => execFileSync("/usr/bin/git", gitArgs, { cwd: join(di
 const current = () => github.prs.find(({ number }) => number === Number(args[2]));
 
 const commands = {
-  "pr list": () => github.prs.filter(({ headRefName }) => headRefName === option("--head")).reverse(),
-  "pr view": current,
+  "pr list"() {
+    const closed = args.includes("closed"); // which gh takes to include merged ones
+    const isListed = ({ headRefName, state }) => (closed ? state !== "OPEN" : headRefName === option("--head"));
+    return github.prs.filter(isListed).reverse();
+  },
+  "pr view"() {
+    const pr = current();
+    return { ...pr, comments: pr.comment ? [{ viewerDidAuthor: true, body: pr.comment }] : [] };
+  },
   "pr create"() {
     const number = github.prs.length + 1;
     const headRefName = option("--head");
@@ -31,7 +38,7 @@ const commands = {
     return url;
   },
   "pr ready": () => void (current().isDraft = false),
-  "pr close": () => void Object.assign(current(), { state: "CLOSED", comment: option("--comment") }),
+  "pr close": () => void Object.assign(current(), { state: "CLOSED", comment: option("--comment"), closedAt: new Date().toISOString() }),
   "pr edit"() {
     const names = option("--add-label").split(",");
     if (!names.every((name) => github.labels.includes(name))) exitWith("label not found");

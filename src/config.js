@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { resolveCommand } from "./commands.js";
 
-const DEFAULT_STEP_TIMEOUTS = { install: 15, build: 15, test: 30, gate: 20 };
+const DEFAULT_STEP_TIMEOUTS = { install: 15, build: 15, test: 30, gate: 20, report: 10 };
+const DEFAULT_MODEL = "ollama:qwen2.5:3b";
 const MAX_TIMEOUT_MINUTES = 24 * 60;
 
 export const isGitUrl = (target) => /^(https?|ssh|git|file):\/\/|^[\w.-]+@[\w.-]+:/i.test(target);
@@ -52,6 +53,13 @@ export function loadConfig(path) {
   );
   check(Number.isFinite(timeBudgetMinutes) && timeBudgetMinutes > 0, '"timeBudgetMinutes" must be above 0');
   check(typeof dryRun === "boolean", '"dryRun" must be true or false');
+  const { clearRejections = false, reporter = {} } = config;
+  check(typeof clearRejections === "boolean", '"clearRejections" must be true or false');
+  const { model = DEFAULT_MODEL } = reporter ?? {};
+  check(
+    model === null || (typeof model === "string" && /^[\w-]+:\S+$/.test(model)),
+    '"reporter.model" must be null or <provider>:<model>, such as "ollama:qwen2.5:3b"',
+  );
   const stepTimeoutMinutes = { ...DEFAULT_STEP_TIMEOUTS, ...config.stepTimeoutMinutes };
   const steps = Object.keys(DEFAULT_STEP_TIMEOUTS);
   check(
@@ -73,6 +81,8 @@ export function loadConfig(path) {
     timeBudgetMinutes,
     stepTimeoutMinutes,
     dryRun,
+    clearRejections,
+    reporter: { model },
     npmPath: resolveCommand("npm", config.npmPath),
     gitPath: resolveCommand("git", config.gitPath),
     ghPath: githubRepo(target) || config.ghPath !== undefined ? resolveCommand("gh", config.ghPath) : null,

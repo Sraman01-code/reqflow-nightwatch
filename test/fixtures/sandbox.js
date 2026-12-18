@@ -1,4 +1,5 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,21 +51,23 @@ export function sandbox(t, npm, { folders = ["backend", "frontend"], changes = {
     folders: "auto",
     maxPullRequestsPerNight: 5,
     timeBudgetMinutes: 60,
-    stepTimeoutMinutes: { install: 1, build: 1, test: 1, gate: 1 },
+    stepTimeoutMinutes: { install: 1, build: 1, test: 1, gate: 1, report: 1 },
     dryRun: false,
+    clearRejections: false,
+    reporter: { model: null },
     npmPath,
     gitPath: GIT,
     ghPath: null,
     ...(gh && fakeGitHub(path, gh)),
     ...changes,
   };
-  const command = (changed) => [
+  const command = (changed, env) => [
     process.execPath,
     ["--disable-warning=ExperimentalWarning", RUN_SCOUT, rootDir, JSON.stringify({ ...config, ...changed })],
     {
       encoding: "utf8",
       // Nothing is on PATH, so a command run by its bare name fails.
-      env: { ...process.env, PATH: path("empty"), OMEGA_HOME: path("omega-home"), FAKE_NPM_DIR: rootDir },
+      env: { ...process.env, PATH: path("empty"), OMEGA_HOME: path("omega-home"), FAKE_NPM_DIR: rootDir, ...env },
     },
   ];
   const names = (dir) => (existsSync(path(dir)) ? readdirSync(path(dir)).sort() : []);
@@ -78,13 +81,36 @@ export function sandbox(t, npm, { folders = ["backend", "frontend"], changes = {
     /** Runs Nightwatch to its end, or until it is killed. */
     run: (changed) => spawnSync(...command(changed)),
     /** Starts Nightwatch and returns the process. */
-    start: (changed) => spawn(...command(changed)),
+    start: (changed, env) => spawn(...command(changed, env)),
+    /** Like `run`, but lets the test do something meanwhile. `onStart` gets the process. */
+    async runAside(changed, env, onStart = () => {}) {
+      const child = spawn(...command(changed, env));
+      const output = { stdout: "", stderr: "" };
+      for (const name of ["stdout", "stderr"]) child[name].setEncoding("utf8").on("data", (text) => (output[name] += text));
+      onStart(child);
+      const [status, signal] = await once(child, "close");
+      return { status, signal, ...output };
+    },
+    /** The newest report, as { markdown, html }. */
+    report() {
+      const files = names("reports").slice(-2);
+      const read = (type) => readFileSync(path("reports", files.find((file) => file.endsWith(type))), "utf8");
+      return { markdown: read(".md"), html: read(".html") };
+    },
+    reports: () => names("reports"),
+    rejections: () => Object.values(JSON.parse(readFileSync(path(".omega", "rejections.json"), "utf8"))).flatMap(({ items }) => items),
     runs: () => names("runs"),
     npmCalls: () => lines("npm-calls.txt"),
     ghCalls: () => lines("gh-calls.txt"),
     /** What each `git push` was asked to push. */
     pushes: () => lines("git-pushes.txt"),
     github: () => JSON.parse(readFileSync(path("github.json"), "utf8")),
+    /** Changes pull request `number`, as a person on GitHub would. */
+    changePr(number, fields) {
+      const github = JSON.parse(readFileSync(path("github.json"), "utf8"));
+      Object.assign(github.prs.find((pr) => pr.number === number), fields);
+      writeFileSync(path("github.json"), JSON.stringify(github));
+    },
     events: () => names("runs").flatMap((file) => lines(join("runs", file)).map((line) => JSON.parse(line))),
     /** The clone of the newest run, and the Nightwatch branches in it. */
     clone: () => path("work", names("work").at(-1)),

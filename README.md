@@ -5,7 +5,7 @@ An overnight crew of AI agents that keeps [ReqFlow](https://reqflowapi.com)'s de
 - Written with **Tirion** (Sonar's coding agent), with SonarQube Cloud checks
 - Runs on **Omega** (Future AGI's framework for long-running agent teams)
 
-> Status: Scout, Fixer and Gatekeeper work. Reporter is next. The agent code is being built with Tirion during the hackathon.
+> Status: Scout, Fixer, Gatekeeper and Reporter work. The agent code is being built with Tirion during the hackathon.
 
 ## The chore
 
@@ -18,7 +18,7 @@ ReqFlow has three parts (backend, frontend, desktop), each with its own `package
 | **Scout** | Finds outdated and vulnerable packages in each part (`npm outdated`, `npm audit`) and builds the night's work queue. |
 | **Fixer** | Takes one package at a time, updates it on its own branch, then runs the build and tests. |
 | **Gatekeeper** | Opens a draft pull request once the build and tests pass, and waits for the SonarQube Cloud quality gate. If it passes, the pull request is marked ready for review. Otherwise it is closed, its branch is deleted and the reason is logged. |
-| **Reporter** | Writes the morning report: what got updated, what failed and why, and what needs a human. |
+| **Reporter** | An LLM agent that writes the morning report: what got updated, what failed and why, and what needs a human. Every fact and number comes from the run log. |
 
 ## Built to survive the night
 
@@ -48,7 +48,9 @@ Settings are in `config.json`:
 | `folders` | `"auto"` for every folder with a `package.json`, or a list such as `["backend", "frontend"]` |
 | `maxPullRequestsPerNight` | Most pull requests one run opens, including those it closes again |
 | `timeBudgetMinutes` | Items not started within this time are deferred |
-| `stepTimeoutMinutes` | Time limit for each `install`, `build` and `test` of one update, and for its quality `gate`. Default: 15, 15, 30 and 20 |
+| `stepTimeoutMinutes` | Time limit for each `install`, `build` and `test` of one update, for its quality `gate`, and for the model to write the `report`. Default: 15, 15, 30, 20 and 10 |
+| `reporter.model` | `<provider>:<model>` for the report. Default: `ollama:qwen2.5:3b`. `null` writes a plain report without a model |
+| `clearRejections` | `true` forgets the rejected updates at the start of every run, so set it back to `false` afterwards. Default: `false` |
 | `dryRun` | Look, but change nothing. `npm run scout` always sets this |
 | `npmPath` | Optional absolute path to npm. Default: the npm next to the running Node |
 | `gitPath` | Optional absolute path to git. Default: `/usr/bin/git` |
@@ -83,9 +85,30 @@ It only works when `target` is a GitHub URL. Log in once with `gh auth login` an
 
 Red updates, and those past the limit, get a log entry but no pull request. An update that already has a pull request waiting for review is left alone. Branches with someone else's commits are never overwritten or deleted.
 
+### Rejected updates are remembered
+
+Nightwatch stores the package, folder, version, reason and date in `.omega/rejections.json` when:
+
+- an update fails or times out in its tests
+- a `nightwatch/*` pull request is closed without merging, by the quality gate, a gate timeout or a person. Scout asks GitHub for these at the start of each run
+
+Later runs skip exactly that version in that folder, and show it in the queue with the reason. A newer version is tried as usual. Failed installs and builds, and pull requests Nightwatch closed because of its own errors, are tried again.
+
+If the target's tests are broken before any update, every update fails them and is remembered. Fix the tests, then run once with `clearRejections`.
+
+### What Reporter does
+
+The last step of a real run writes `reports/<run-id>.md` and a standalone `reports/<run-id>.html`, from `runs/<run-id>.jsonl` and nothing else. Our own code writes every fact, link and number. The model sees a short extract of the log and only words the paragraph under the summary, one sentence per update (at most 8, failures first).
+
+Each sentence is checked against the log. It is replaced by a plain one if it names another package, tells the wrong outcome, contains a link or a number that is not in the log for that update, or brings up a subject the log does not mention for it, such as security or a crash. These checks cannot catch every wrong word, so the exact reason for each refusal is always in the report as well.
+
+If the model fails, times out or writes nothing usable, the report is written without it and says why. A run that fails also leaves a report. A run that was killed has none until it is continued.
+
+To use an API model, set `reporter.model` to, for example, `anthropic:claude-sonnet-4-6` or `openai:gpt-4o-mini`, and put the key in the environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), never in the config. The extract, with package names and the end of test output, is then sent to that provider. Install scripts and tests run with the same environment, so use a key with a spending limit. For Ollama on another machine, set `OLLAMA_HOST`.
+
 ### If a run is killed
 
-Run the same command again: it continues from the last finished step (branch, install, build, test, commit, push, pull request, gate or verdict) of the item it was on, as long as the config is unchanged and the time budget has not run out. Otherwise a new run starts, and the next real run deletes the half-done branch. A draft pull request that was left open is replaced when a later run makes the same update.
+Run the same command again: it continues from the last finished step (branch, install, build, test, commit, push, pull request, gate or verdict) of the item it was on, or at the report, as long as the config is unchanged and the time budget has not run out. Otherwise a new run starts, and the next real run deletes the half-done branch. A draft pull request that was left open is replaced when a later run makes the same update.
 
 Only one run can be active at a time. The lock is released by the operating system when a run ends or is killed, so it never needs cleaning up.
 

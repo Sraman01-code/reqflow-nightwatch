@@ -1,12 +1,13 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { githubRepo } from "./config.js";
 import { updateTitle } from "./fixer.js";
+import { githubCli } from "./gh.js";
+import { CLOSED, REPLACED, UNFINISHED } from "./rejections.js";
 import { AUTHOR_EMAIL } from "./work-repo.js";
 
 const LABEL = "nightwatch";
 const LABEL_COLORS = { [LABEL]: "5319e7", green: "0e8a16", yellow: "fbca04" };
 const SONAR_APP = "sonarqubecloud"; // the GitHub app behind the check. A check's name alone could be anyone's
-const GH_TIMEOUT_MS = 2 * 60_000;
 const POLL_MS = 15_000;
 const PR_FIELDS = "number,url,state,isDraft,isCrossRepository,headRefOid,labels";
 
@@ -24,27 +25,16 @@ const STATUS = {
  * The steps after Fixer's, for each item it committed (see fixerSteps). Once an item has a `gate` result
  * the steps in between pass it on, and `verdict` acts on it. None when the target is not on GitHub.
  */
-export function gatekeeperSteps({ config, repo, exec, log }) {
+export function gatekeeperSteps({ config, repo, exec, log, rejections }) {
   const github = githubRepo(config.target);
   if (!github) return {};
   if (config.dryRun) return { plan_pr: async (item) => planOnly(item, config, log) };
 
-  const gh = async (...args) => {
-    const { exitCode, timedOut, stdout, output } = await exec(config.ghPath, args, {
-      cwd: repo.dir,
-      env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" },
-      timeoutMs: GH_TIMEOUT_MS,
-    });
-    const command = `gh ${args.slice(0, 2).join(" ")}`;
-    if (timedOut) throw new Error(`${command} timed out`);
-    if (exitCode !== 0) throw new Error(`${command} failed: ${output.trim().slice(-500)}`);
-    return stdout.trim();
-  };
-  const onRepo = ["--repo", github];
+  const gh = githubCli({ config, repo, exec });
 
   /** Every pull request ever opened from this branch, newest first. A fork can have a branch of the same name. */
   const pullRequests = async (branch) => {
-    const list = await gh("pr", "list", ...onRepo, "--head", branch, "--state", "all", "--json", PR_FIELDS);
+    const list = await gh("pr", "list", "--head", branch, "--state", "all", "--json", PR_FIELDS);
     return JSON.parse(list).filter(({ isCrossRepository }) => !isCrossRepository);
   };
   const pullRequestOf = async ({ branch, commit }) =>
@@ -64,9 +54,12 @@ export function gatekeeperSteps({ config, repo, exec, log }) {
       if (remote === commit) return {}; // a run killed right after pushing has done this already
       if (remote) {
         const earlier = (await pullRequests(branch)).find(({ state }) => state === "OPEN");
-        if (earlier && !isUnjudged(earlier)) return decided("exists", `Already open since an earlier run: ${earlier.url}`);
+        if (earlier && !isUnjudged(earlier)) {
+          const { number, url } = earlier;
+          return { ...decided("exists", `Already open since an earlier run: ${url}`), pr: { number, url } };
+        }
         await assertOwnCommit(remote);
-        await withdraw({ branch, commit: remote, pr: earlier }, "Replaced by a newer Nightwatch run.");
+        await withdraw({ branch, commit: remote, pr: earlier }, REPLACED);
       }
       await repo.push(branch, commit);
       return {};
@@ -102,9 +95,12 @@ export function gatekeeperSteps({ config, repo, exec, log }) {
       const settled = { ...item, status: STATUS[result], reason };
       try {
         if (settled.status === "ready") await release(item);
-        if (settled.status === "rejected") await withdraw(item, `Closed by Nightwatch: ${reason}`);
+        if (settled.status === "rejected") {
+          await withdraw(item, `${CLOSED}${reason}`);
+          rejections.add(item, `${reason} (${item.pr.url})`);
+        }
         // The error itself can name local paths, so it stays in the log.
-        if (settled.status === "failed") await withdraw(item, "Closed by Nightwatch: it could not finish this update.");
+        if (settled.status === "failed") await withdraw(item, UNFINISHED);
       } catch (error) {
         Object.assign(settled, { status: "failed", reason: `${reason}. Then: ${error.message}` });
       }
@@ -116,7 +112,7 @@ export function gatekeeperSteps({ config, repo, exec, log }) {
   async function openDraft(item) {
     const content = ["--title", updateTitle(item), "--body", pullRequestBody(item, log.runId)];
     const target = ["--base", await repo.defaultBranch(), "--head", item.branch];
-    const output = await gh("pr", "create", ...onRepo, "--draft", ...target, ...content);
+    const output = await gh("pr", "create", "--draft", ...target, ...content);
     const [url, number] = /https:\/\/\S+\/pull\/(\d+)/.exec(output) ?? [];
     if (!url) throw new Error("gh pr create printed no pull request link");
     return { number: Number(number), url };
@@ -137,26 +133,26 @@ export function gatekeeperSteps({ config, repo, exec, log }) {
   async function release({ commit, pr, risk }) {
     const number = String(pr.number);
     if ((await stateOf(pr, commit)) !== "OPEN") throw new Error(`Someone else closed ${pr.url}`);
-    await gh("pr", "ready", number, ...onRepo);
+    await gh("pr", "ready", number);
     for (const label of [LABEL, risk]) {
       // Fails when the label exists. Any other problem shows up when it is added.
-      await gh("label", "create", label, ...onRepo, "--color", LABEL_COLORS[label]).catch(() => {});
+      await gh("label", "create", label, "--color", LABEL_COLORS[label]).catch(() => {});
     }
-    await gh("pr", "edit", number, ...onRepo, "--add-label", `${LABEL},${risk}`);
+    await gh("pr", "edit", number, "--add-label", `${LABEL},${risk}`);
   }
 
   /** Closes the pull request, if there is one, and deletes the remote branch if it still is at `commit`. */
   async function withdraw({ branch, commit, pr }, comment) {
     const open = pr ?? (await pullRequestOf({ branch, commit }));
     if (open && (await stateOf(open, commit)) === "OPEN") {
-      await gh("pr", "close", String(open.number), ...onRepo, "--comment", comment);
+      await gh("pr", "close", String(open.number), "--comment", comment);
     }
     await repo.deleteRemote(branch, commit);
   }
 
   /** OPEN, CLOSED or MERGED. Throws when the pull request no longer is at the commit Nightwatch tested. */
   async function stateOf({ number, url }, commit) {
-    const { state, headRefOid } = JSON.parse(await gh("pr", "view", String(number), ...onRepo, "--json", PR_FIELDS));
+    const { state, headRefOid } = JSON.parse(await gh("pr", "view", String(number), "--json", PR_FIELDS));
     if (headRefOid !== commit) throw new Error(`Someone else pushed to ${url}, so it was left alone`);
     return state;
   }
@@ -187,6 +183,7 @@ const recorded = (name, work, log) => async (item) => {
 };
 
 function planOnly(item, { maxPullRequestsPerNight }, log) {
+  if (item.status !== "planned") return item;
   const would =
     item.risk === "red"
       ? ["open no pull request: a human has to decide on a major update"]
