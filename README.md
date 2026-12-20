@@ -36,6 +36,7 @@ npm install
 npm run scout   # dry run: scan the target, print the work queue, log what the agents would do
 npm run fix     # one real run, when config.json has "dryRun": false
 npm run night   # the whole night shift, also with "dryRun": false
+npm run night -- --start now --end +60m   # a test night of one hour, starting now
 npm run report -- --run <run-id>   # the report of a run that was killed and never continued
 npm test
 ```
@@ -47,11 +48,13 @@ Settings are in `config.json`:
 | Key | Meaning |
 |---|---|
 | `target` | Repo path (relative to `config.json`) or git URL. A URL with a token or password in it is refused |
-| `targets` | Instead of `target`: a list of them, each a string or `{ "target": "...", "gate": "..." }`. A night works through them one by one in every cycle |
+| `targets` | Instead of `target`: a list of them, each a string or `{ "target": "..." }` with its own `gate`, `private`, `maxPullRequestsPerNight` and `maxItemsPerCycle`. A night works through them one by one in every cycle |
 | `gate` | Per target: `"sonarcloud"` (default) waits for the SonarQube Cloud quality gate. `"tests-only"` is for repos it cannot analyse: no SonarQube check runs, and pull requests stay drafts. With a single `target`, put it next to it |
 | `night` | `start` and `end` in local time, and `cycleMinutes`. Default: `"23:00"`, `"07:00"` and 30 |
 | `folders` | `"auto"` for every folder with a `package.json`, or a list such as `["backend", "frontend"]`, which every target must have |
-| `maxPullRequestsPerNight` | Most pull requests one run or night opens over all targets, including those it closes again |
+| `private` | Per target: `true` keeps everything about it but counts out of `runs/*.jsonl` and `reports/`. Default: `false`. With a single `target`, put it next to it |
+| `maxPullRequestsPerNight` | Most pull requests one run or night opens over all targets, including those it closes again. In a target: a lower limit for that one |
+| `maxItemsPerCycle` | Most updates of one target that a night tries in one cycle. The rest waits for the next cycles. Default: 5, or set it per target |
 | `timeBudgetMinutes` | For `npm run fix`: items not started within this time are deferred. A night has its end time instead |
 | `stepTimeoutMinutes` | Time limit for each `install`, `build` and `test` of one update, for its quality `gate`, and for the model to write the `report`. Default: 15, 15, 30, 20 and 10 |
 | `reporter.model` | `<provider>:<model>` for the report. Default: `ollama:qwen2.5:3b`. `null` writes a plain report without a model |
@@ -62,6 +65,8 @@ Settings are in `config.json`:
 | `ghPath` | Absolute path to the GitHub CLI, needed for a GitHub target. Default: `/usr/bin/gh` |
 
 Commands are never looked up on `PATH`. If npm, git or a needed gh is not at its path, the run stops with an error.
+
+Dev dependencies are marked `dev` in the queue and the report.
 
 Risk levels: **green** is a patch, **yellow** a minor, **red** a major (including security fixes that need one).
 
@@ -81,7 +86,17 @@ Started before the start time, it waits. Started during the night, it joins at o
 
 At the end time no new update is started. The one in progress is finished first, which can take as long as its step timeouts. Then Reporter writes one report over the whole night.
 
-Omega's durable-task schedules decide when cycles, heartbeats and the end are due. Omega has no timer of its own, so Nightwatch sets one for the next due moment. A cycle that takes longer than `cycleMinutes` is followed by the next one at once, and cycles missed while the computer was off are not made up for.
+Omega's durable-task schedules decide when cycles, heartbeats and the end are due. Omega has no timer of its own, so Nightwatch sets one for the next due moment. A cycle that takes longer than `cycleMinutes` is followed by the next one at once, and cycles missed while the computer was off are not made up for. Cycles never overlap.
+
+Once the pull request limit is reached, Fixer stops working on that target's other updates, also on red ones. They are left for later and counted in the report.
+
+`--start` takes `now` or a time such as `23:00`, and `--end` a time or a length such as `+60m` or `+8h`. They replace `night.start` and `night.end` of the config. If a night was killed, the same command continues it until its original end time.
+
+### Private targets
+
+`runs/*.jsonl` and `reports/` are meant to be published. For a target with `"private": true` they only have the name of each event, its time and counts, such as "Private target: 4 updates tested, 2 draft PRs opened". The target itself is called "private target". Reporter's model does not get to see more than that either.
+
+The full log of every run is in `runs/private/`, with a full report if there were private targets. Git ignores that folder. `.omega/` and `work/` also have details, and are ignored too.
 
 ### What Fixer does
 
@@ -125,7 +140,7 @@ If the target's tests are broken before any update, every update fails them and 
 
 ### What Reporter does
 
-The last step of a real run writes `reports/<run-id>.md` and a standalone `reports/<run-id>.html`, from `runs/<run-id>.jsonl` and nothing else. Our own code writes every fact, link and number. The model sees a short extract of the log and only words the paragraph under the summary, one sentence per update (at most 8, failures first).
+The last step of a real run writes `reports/<run-id>.md` and a standalone `reports/<run-id>.html`, from the public log `runs/<run-id>.jsonl` and nothing else. Our own code writes every fact, link and number. The model sees a short extract of the log and only words the paragraph under the summary, one sentence per update (at most 8, failures first).
 
 Each sentence is checked against the log. It is replaced by a plain one if it names another package, tells the wrong outcome, contains a link or a number that is not in the log for that update, or brings up a subject the log does not mention for it, such as security or a crash. These checks cannot catch every wrong word, so the exact reason for each refusal is always in the report as well.
 
@@ -137,7 +152,7 @@ To use an API model, set `reporter.model` to, for example, `anthropic:claude-son
 
 Run the same command again: it continues from the last finished step (branch, install, build, test, commit, push, pull request, gate or verdict) of the item it was on, or at the report, as long as the config is unchanged and the time budget has not run out. Otherwise a new run starts, and the next real run deletes the half-done branch. A draft pull request that was left open is replaced when a later run makes the same update.
 
-A night continues as the same night: same log, same report. It keeps the settings it started with. Started again after the end time, it does no more work and only writes the report. To get a report without continuing, use `npm run report -- --run <run-id>`; it needs only the log in `runs/`.
+A night continues as the same night: same log, same report. It keeps the settings it started with. Started again after the end time, it does no more work and only writes the report. To get a report without continuing, use `npm run report -- --run <run-id>`; it needs only the public log in `runs/`.
 
 Only one run or night can be active at a time. The lock is released by the operating system when a run ends or is killed, so it never needs cleaning up.
 

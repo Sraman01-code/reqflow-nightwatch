@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Stands in for npm so the tests need no network. FAKE_NPM_DIR holds npm.json, which says how to behave:
-//   outdated, audit: { <folder>: <JSON to print> }
+//   outdated, audit: { <folder>: <JSON to print> }. Scout asks about dev dependencies in a folder <folder>-dev
 //   newest: { <package>: <version that `npm update` finds> }
 //   fail, hang, killRun: ["<command> <folder or package>"]. killRun works once, then hangs as a leftover would.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -30,7 +30,8 @@ if (command === "outdated" || command === "audit") {
   step(`${lockOnly ? "resolve" : command} ${name}`); // stopping here leaves half an update
   if (command === "install") {
     const manifest = readJson("package.json");
-    manifest.dependencies[name] = `^${version}`;
+    const group = manifest.devDependencies?.[name] ? "devDependencies" : "dependencies";
+    manifest[group][name] = `^${version}`;
     writeJson("package.json", manifest);
   }
   if (!lockOnly) {

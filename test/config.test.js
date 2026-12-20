@@ -82,6 +82,26 @@ test("each target can have a gate mode", (t) => {
   assert.throws(() => load({ target: undefined, targets: [a], gate: "tests-only" }), /set "gate" in each target/);
 });
 
+test("each target can be private and have limits of its own", (t) => {
+  const { load } = setup(t);
+  const [a, b] = ["https://github.com/o/a", "https://github.com/o/b"];
+  const many = (entry, more) => load({ target: undefined, targets: [a, { target: b, ...entry }], ...more });
+  const own = many({ private: true, maxPullRequestsPerNight: 2, maxItemsPerCycle: 9 });
+  const limits = (config, target) => {
+    const { private: isPrivate, targetPullRequestLimit, maxItemsPerCycle, maxPullRequestsPerNight } = forTarget(config, target);
+    return [isPrivate, targetPullRequestLimit, maxItemsPerCycle, maxPullRequestsPerNight];
+  };
+  assert.deepEqual(limits(own, a), [false, null, 5, 5]);
+  assert.deepEqual(limits(own, b), [true, 2, 9, 5]);
+  assert.deepEqual(limits(many({}, { maxItemsPerCycle: 7 }), b), [false, null, 7, 5], "a default for all targets");
+  assert.equal(forTarget(load({ target: a, private: true }), a).private, true);
+
+  assert.throws(() => many({ private: "yes" }), /"private" must be true or false/);
+  assert.throws(() => many({ maxPullRequestsPerNight: -1 }), /a target's "maxPullRequestsPerNight" must be/);
+  for (const maxItemsPerCycle of [0, 1.5, "5"]) assert.throws(() => many({ maxItemsPerCycle }), /"maxItemsPerCycle" must be/);
+  assert.throws(() => many({}, { private: true }), /set "private" in each target/, "not silently ignored");
+});
+
 test("the night has default times, and they are checked", (t) => {
   const { load } = setup(t);
   assert.deepEqual(load({}).night, { start: "23:00", end: "07:00", cycleMinutes: 30 });

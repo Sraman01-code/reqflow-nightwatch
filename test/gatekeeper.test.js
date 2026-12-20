@@ -85,7 +85,7 @@ for (const [command, calls] of [
     assert.equal(openedBefore, command === "push" ? 0 : 1);
 
     const result = resultOf(box.run());
-    assert.deepEqual(outcomes(result), ["a ready", "b held"], "the limit also counts the one from before the kill");
+    assert.deepEqual(outcomes(result), ["a ready", "b left"], "the limit also counts the one from before the kill");
     const { prs } = box.github();
     assert.equal(prs.length, 1);
     assert.equal(result.items[0].pr.number, 1);
@@ -100,15 +100,23 @@ for (const [command, calls] of [
   });
 }
 
-test("a major update and one past the limit get a log entry but no pull request", (t) => {
+test("a major update gets a log entry but no pull request", (t) => {
+  const box = sandbox(t, { outdated: { backend: { a: newer("1.0.1"), major: newer("2.0.0") } } }, { gh: {} });
+  assert.deepEqual(outcomes(resultOf(box.run())), ["a ready", "major held"]);
+  assert.deepEqual(box.branches(box.target), [A]);
+  const [held] = box.events().filter(({ event }) => event === "item.held");
+  assert.match(held.reason, /Major update/);
+});
+
+test("once the limit is reached, Fixer does not work on the rest", (t) => {
   const npm = { outdated: { backend: { a: newer("1.0.1"), b: newer("1.0.1"), major: newer("2.0.0") } } };
   const box = sandbox(t, npm, { gh: {}, changes: { maxPullRequestsPerNight: 1 } });
-  assert.deepEqual(outcomes(resultOf(box.run())), ["a ready", "b held", "major held"]);
+  assert.deepEqual(outcomes(resultOf(box.run())), ["a ready", "b left", "major left"]);
   assert.equal(box.github().prs.length, 1);
-  assert.deepEqual(box.branches(box.target), [A]);
-  const held = box.events().filter(({ event }) => event === "item.held");
-  assert.match(held[0].reason, /limit of 1 pull requests per night/);
-  assert.match(held[1].reason, /Major update/);
+  assert.deepEqual(box.npmCalls().filter((call) => /^(install|build|test) /.test(call)), ["install a", "build a", "test a"]);
+  const { markdown } = box.report();
+  assert.match(markdown, /0 skipped, 2 left for later/);
+  assert.match(markdown, /- 2 more updates left for later\. The limit of 1 pull requests per night is reached/);
 });
 
 test("a pull request that cannot be opened leaves no branch on GitHub", (t) => {

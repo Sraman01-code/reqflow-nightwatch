@@ -35,9 +35,9 @@ function folderItems({ folder, outdated, fixes }) {
   const items = new Map();
   const add = (name, fields) => items.set(name, { id: `${folder}:${name}`, folder, name, ...fields });
 
-  for (const { name, current, latest } of outdated) {
+  for (const { name, current, latest, dev = false } of outdated) {
     const bump = bumpType(current, latest);
-    if (bump) add(name, { current, target: latest, bump, risk: riskOf(bump), security: null });
+    if (bump) add(name, { dev, current, target: latest, bump, risk: riskOf(bump), security: null });
   }
 
   // A security fix replaces the plain update: it goes to the version npm names, not all the way to latest.
@@ -56,7 +56,7 @@ function folderItems({ folder, outdated, fixes }) {
     if (earlier?.security && RISKS.indexOf(earlier.risk) >= RISKS.indexOf(riskOf(bump))) {
       add(fix.name, { ...earlier, security, advisories });
     } else {
-      add(fix.name, { current, target, bump, risk: riskOf(bump), security, advisories });
+      add(fix.name, { dev: fix.dev ?? false, current, target, bump, risk: riskOf(bump), security, advisories });
     }
   }
   return [...items.values()];

@@ -2,10 +2,11 @@ import { mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { defineWorkflow, mapStep, toolStep, workflowEdge } from "@future-agi/omega-core";
-import { githubRepo } from "./config.js";
+import { aliasOf, githubRepo, publicConfig } from "./config.js";
 import { fixerSteps } from "./fixer.js";
 import { gatekeeperSteps } from "./gatekeeper.js";
 import { githubCli } from "./gh.js";
+import { pullRequestLimit } from "./limits.js";
 import { scanFolder } from "./npm-scan.js";
 import { step } from "./omega-step.js";
 import { nightwatchPullRequests } from "./pull-requests.js";
@@ -19,6 +20,7 @@ import { findPackageFolders, prepareRepo } from "./target.js";
 import { outputOf, runThread, savedThread } from "./thread.js";
 
 const MAX_TRIES_PER_NIGHT = 2; // for an update that fails for a reason that may pass, such as a network error
+const NOT_HANDLED = new Set(["item.deferred", "item.left", "item.repeat"]);
 
 /**
  * Scans the target, runs Fixer and Gatekeeper on each queue item and Reporter at the end, or continues the last
@@ -34,8 +36,10 @@ async function runLocked({ config, rootDir, stateDir }) {
   const unfinished = await findUnfinishedRun(stateDir, config);
   const input = unfinished ?? { runId: newRunId(Date.now()), startedAt: Date.now(), config };
   const { runId, startedAt } = input;
-  const log = createRunLog(join(rootDir, "runs"), runId);
-  log(unfinished ? "run.resumed" : "run.started", { config });
+  const runLog = createRunLog(join(rootDir, "runs"), runId);
+  const alias = aliasOf(config, config.target);
+  const log = alias ? runLog.child({ private: alias }) : runLog;
+  runLog(unfinished ? "run.resumed" : "run.started", { config }, { config: publicConfig(config) });
 
   const { execWith, openRepo } = await openSession({ rootDir, config, log });
   const repo = openRepo("");
@@ -48,30 +52,34 @@ async function runLocked({ config, rootDir, stateDir }) {
     const run = await runThread({
       storePath: join(stateDir, `${runId}.json`),
       threadId: runId,
-      workflow: defineWorkflow({ name: "scout", steps: [...steps, ...reporterSteps({ config, log, reportsDir })] }),
+      workflow: defineWorkflow({ name: "scout", steps: [...steps, ...reporterSteps({ config, log: runLog, reportsDir })] }),
       input,
       log,
-      providers: reporterProviders({ config, log }),
+      providers: reporterProviders({ config, log: runLog }),
     });
     const report = config.dryRun ? null : outputOf(run, "report").content;
     const result = { runId, logPath: log.path, scans: outputOf(run, "scan"), items: outputOf(run, "items"), report };
-    log("run.finished", { items: result.items.length });
+    runLog("run.finished", { items: result.items.length });
     return result;
   } catch (error) {
     log("run.failed", { error: error.message });
     if (config.dryRun) throw error;
-    log("reporter.fallback", { reason: "the run failed" });
-    throw Object.assign(error, { report: writeReport({ log, reportsDir }) });
+    runLog("reporter.fallback", { reason: "the run failed" });
+    throw Object.assign(error, { report: writeReport({ log: runLog, reportsDir }) });
   }
 }
 
-/** The workflow steps that take one target from a fresh clone to judged pull requests. */
-export function targetSteps({ config, log, repo, exec, deadline, rejectionsPath }) {
+/**
+ * The workflow steps that take one target from a fresh clone to judged pull requests. `maxItems` is how many updates
+ * to work on at most; the rest is left for a later cycle.
+ */
+export function targetSteps({ config, log, repo, exec, deadline, rejectionsPath, maxItems = Infinity }) {
   const github = githubRepo(config.target);
   const gh = github && githubCli({ config, repo, exec });
   const pullRequests = github && nightwatchPullRequests({ gh, github, log, gateMode: config.gate });
   const rejections = openRejections({ path: rejectionsPath, target: config.target, dryRun: config.dryRun, log });
   const known = async (item) => handledTonight(log, item) ?? (await pullRequests?.waitingFor(item)) ?? rejections.skip(item);
+  const limitReached = (branch) => (github ? pullRequestLimit({ log, config }, branch) : undefined);
 
   const prepare = step("prepare", "Get the target repo and list its package folders", async () => {
     const repoDir = await prepareRepo(config, repo);
@@ -101,12 +109,17 @@ export function targetSteps({ config, log, repo, exec, deadline, rejectionsPath 
     for (const item of found) items.push({ ...item, ...(await known(item)) });
     const fresh = items.filter(({ status }) => status !== "repeat");
     const skipped = fresh.filter(({ status }) => status === "skipped").length;
-    log("queue.built", { items: fresh.length, skipped, handledBefore: items.length - fresh.length });
-    return fresh;
+    const limit = limitReached();
+    const left = new Set(fresh.filter(({ status }) => !status).slice(limit ? 0 : maxItems));
+    const leftBecause = limit ?? `At most ${maxItems} updates of a target are tried in one cycle`;
+    const now = fresh.filter((item) => !left.has(item));
+    const counts = { items: now.length, skipped, handledBefore: items.length - fresh.length, left: left.size };
+    log("queue.built", { ...counts, ...(left.size > 0 && { leftBecause }) });
+    return now;
   });
 
-  const fixer = fixerSteps({ config, repo, exec, log, deadline, rejections, known });
-  const gatekeeper = gatekeeperSteps({ config, repo, exec, log, rejections });
+  const fixer = fixerSteps({ config, repo, exec, log, deadline, rejections, known, limitReached });
+  const gatekeeper = gatekeeperSteps({ config, repo, exec, log, rejections, limitReached });
   return [
     toolStep("prepare", prepare),
     ...(github ? [toolStep("check", check, { arguments: {} })] : []),
@@ -118,17 +131,16 @@ export function targetSteps({ config, log, repo, exec, deadline, rejectionsPath 
 
 /**
  * An update that an earlier cycle of this night dealt with is not done again. One that failed, but was not
- * rejected for good, gets a second try. Read from the log, so it also holds after a kill.
+ * rejected for good, gets a second try. Without a known version, any version counts: it would be the same one again.
+ * Read from the log, so it also holds after a kill.
  */
 function handledTonight(log, { id, target }) {
-  if (!target) return undefined;
+  const isSame = (version) => !target || version === target;
   const events = log.all().filter((entry) => entry.repo === log.context.repo && entry.id === id);
-  const ended = events.filter(({ event, target: version }) => event.startsWith("item.") && version === target);
-  const outcomes = [...new Map(ended.map(({ cycle, event }) => [cycle, event])).values()].filter(
-    (event) => event !== "item.deferred" && event !== "item.repeat",
-  );
+  const ended = events.filter(({ event, target: version }) => event.startsWith("item.") && isSame(version));
+  const outcomes = [...new Map(ended.map(({ cycle, event }) => [cycle, event])).values()].filter((event) => !NOT_HANDLED.has(event));
   const failed = outcomes.filter((event) => event === "item.failed").length;
-  const isRejected = events.some(({ event, version }) => event === "rejection.saved" && version === target);
+  const isRejected = events.some(({ event, version }) => event === "rejection.saved" && isSame(version));
   const isDone = outcomes.length > failed || failed >= MAX_TRIES_PER_NIGHT || (failed > 0 && isRejected);
   return isDone ? { status: "repeat", reason: "Handled earlier this night" } : undefined;
 }

@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { defineWorkflow } from "@future-agi/omega-core";
-import { forTarget, repoName } from "./config.js";
-import { writeReport } from "./report.js";
+import { aliasOf, CLOCK_TIME, forTarget, publicConfig, repoName } from "./config.js";
+import { logPrivateSummaries, writeReport } from "./report.js";
 import { reporterProviders, reporterSteps } from "./reporter.js";
 import { createRunLog } from "./run-log.js";
 import { startSchedules, systemClock } from "./schedule.js";
@@ -53,13 +53,14 @@ async function runLocked({ config, rootDir, clock, runJob, say }) {
   const log = createRunLog(join(rootDir, "runs"), runId, clock.now);
   const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
   const plan = { ...settings.night, timeZone, startsAt: iso(startsAt), endsAt: iso(endsAt) };
-  log(unfinished ? "run.resumed" : "run.started", { config: settings, night: plan });
+  log(unfinished ? "run.resumed" : "run.started", { config: settings, night: plan }, { config: publicConfig(settings), night: plan });
   say(`${unfinished ? "Continuing night" : "Night"} ${runId}: ${local(startsAt)} to ${local(endsAt)}`);
   const { execWith, activity, openRepo } = await openSession({ rootDir, config: settings, log });
 
   let isBroken = false;
   const isOver = () => isBroken || clock.now() >= endsAt;
-  let phase = null;
+  let phase = null; // goes into the public log
+  let showsCommand = true;
   let working = Promise.resolve();
   const end = Promise.withResolvers();
   const jobs = {
@@ -98,7 +99,7 @@ async function runLocked({ config, rootDir, clock, runJob, say }) {
   }
 
   function doing() {
-    if (phase) return activity.command ? `${phase}, running ${activity.command.slice(0, MAX_SHOWN)}` : phase;
+    if (phase) return activity.command && showsCommand ? `${phase}, running ${activity.command.slice(0, MAX_SHOWN)}` : phase;
     if (clock.now() < startsAt) return `waiting for the night to start at ${iso(startsAt)}`;
     const next = jobs.cycle ? Math.max(clock.now(), (jobs.cycle.lastRunAt ?? 0) + everyMs) : endsAt;
     return next < endsAt ? `waiting for the next cycle at ${iso(next)}` : `waiting for the night to end at ${iso(endsAt)}`;
@@ -114,17 +115,20 @@ async function runLocked({ config, rootDir, clock, runJob, say }) {
     say(`Cycle ${number}${isCutOff ? ", continued" : ""}`);
     for (const [i, target] of settings.targets.entries()) {
       if (isOver()) break;
-      phase = `cycle ${number}, target ${i + 1} of ${settings.targets.length}: ${repoName(target)}`;
-      await runTarget({ number, i, target });
+      const alias = aliasOf(settings, target);
+      showsCommand = !alias;
+      phase = `cycle ${number}, target ${i + 1} of ${settings.targets.length}: ${alias ?? repoName(target)}`;
+      await runTarget({ number, i, target, alias });
     }
     phase = null;
+    showsCommand = true;
     night.cycle.finishedAt = clock.now();
     save();
     log("cycle.finished", { cycle: number });
   }
 
-  async function runTarget({ number, i, target }) {
-    const targetLog = log.child({ repo: repoName(target), cycle: number });
+  async function runTarget({ number, i, target, alias }) {
+    const targetLog = log.child({ repo: repoName(target), cycle: number, private: alias });
     try {
       const repo = openRepo(String(i + 1), targetLog);
       repo.removeGitLocks();
@@ -132,7 +136,8 @@ async function runLocked({ config, rootDir, clock, runJob, say }) {
       const exec = execWith(targetLog);
       const rejectionsPath = rejectionsPathOf(rootDir);
       const name = `cycle-${number}-target-${i + 1}`;
-      const steps = targetSteps({ config: targetConfig, log: targetLog, repo, exec, deadline: endsAt, rejectionsPath });
+      const maxItems = targetConfig.maxItemsPerCycle;
+      const steps = targetSteps({ config: targetConfig, log: targetLog, repo, exec, deadline: endsAt, rejectionsPath, maxItems });
       const run = await runJob({
         storePath: join(dir, `${name}.json`),
         threadId: `${runId}/${name}`,
@@ -145,6 +150,7 @@ async function runLocked({ config, rootDir, clock, runJob, say }) {
       targetLog("target.failed", { error: error.message }); // the next cycle tries it again
       say(`  ${repoName(target)} failed: ${error.message.split("\n")[0]}`);
     }
+    if (alias) logPrivateSummaries(log); // for a report from the public log alone, should the night never be continued
   }
 
   async function reportNight() {
@@ -171,15 +177,41 @@ const describe = ({ name, target, folder, status, reason, pr }) =>
 const iso = (time) => new Date(time).toISOString();
 const local = (time) => new Date(time).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 
-/** The night that `now` is in, or else the next one, for { start: "23:00", end: "07:00" } in local time. */
+const NIGHT_LENGTH = /^\+(\d{1,4})([mh])$/;
+const lengthOf = (end) => {
+  const [, amount, unit] = NIGHT_LENGTH.exec(end) ?? [];
+  return amount && Number(amount) * (unit === "h" ? 60 : 1) * MINUTE;
+};
+
+/** The config with other night times from the command line: "now" or "23:00" to start, "07:00" or "+60m" to end. */
+export function withNightTimes(config, { start = config.night.start, end = config.night.end }) {
+  if (start !== "now" && !CLOCK_TIME.test(start)) throw new Error('--start must be "now" or a time such as "23:00"');
+  const length = lengthOf(end);
+  const isLength = length > 0 && length <= 24 * 60 * MINUTE;
+  if (!isLength && !CLOCK_TIME.test(end)) {
+    throw new Error('--end must be a time such as "07:00", or a length of at most a day such as "+60m" or "+8h"');
+  }
+  if (start === end) throw new Error("--start and --end must differ");
+  return { ...config, night: { ...config.night, start, end } };
+}
+
+/**
+ * The night that `now` is in, or else the next one, for { start: "23:00", end: "07:00" } in local time.
+ * See `withNightTimes` for what else `start` and `end` can be.
+ */
 export function nightWindow({ start, end }, now) {
   const today = new Date(now);
+  const length = lengthOf(end);
   const at = (day, time) => {
     const [hours, minutes] = time.split(":").map(Number);
     return new Date(today.getFullYear(), today.getMonth(), today.getDate() + day, hours, minutes).getTime();
   };
+  if (start === "now") return { startsAt: now, endsAt: length ? now + length : [at(0, end), at(1, end)].find((time) => time > now) };
   const nextDay = end <= start ? 1 : 0;
-  const windows = [-1, 0, 1].map((day) => ({ startsAt: at(day, start), endsAt: at(day + nextDay, end) }));
+  const windows = [-1, 0, 1].map((day) => {
+    const startsAt = at(day, start);
+    return { startsAt, endsAt: length ? startsAt + length : at(day + nextDay, end) };
+  });
   return windows.find(({ endsAt }) => now < endsAt);
 }
 

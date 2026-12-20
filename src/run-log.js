@@ -1,33 +1,56 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 const ROUTINE = new Set(["heartbeat", "checkpoint", "command"]);
 
+/** All that the public log says about an event of a private target, besides its name: numbers and yes or no. */
+const PUBLIC_COUNTS = new Set(["items", "skipped", "handledBefore", "left", "exitCode", "timedOut", "ms"]);
+
+const countsIn = (fields) =>
+  Object.fromEntries(
+    Object.entries(fields).filter(([name, value]) => PUBLIC_COUNTS.has(name) && (typeof value === "number" || typeof value === "boolean")),
+  );
+
+/** Where the full log and the full report of a run are. Git ignores this folder. */
+export const fullLogPath = (runsDir, runId) => join(runsDir, "private", `${runId}.jsonl`);
+
 /**
- * Returns log(event, fields), which appends one timestamped JSON line to <dir>/<runId>.jsonl.
- * - log.all() returns every line so far, including those from before the run was killed
- * - log.read(event) returns the ones of one kind
- * - log.last() returns the last { event, id } of this process that was not routine
- * - log.child(context) adds the fields in `context` to every line it writes
+ * Returns log(event, fields), which appends one timestamped JSON line to two files. <dir>/private/<runId>.jsonl gets
+ * everything. <dir>/<runId>.jsonl can be published: of private targets it only gets the event and its counts, unless
+ * `publicFields` says what to write there.
+ * - log.child(context) adds the fields in `context` to every line. With `private: <alias>` (a private target) or
+ *   `cleanup: <alias>` (clones that may be of one) the public line has that alias instead of the context
+ * - log.all() returns every full line so far, including those from before the run was killed
+ * - log.public() returns the public ones
+ * - log.read(event) returns the full ones of one kind
+ * - log.last() returns the last { event, id } of this process that was not routine, fit for the public log
  * - log.now() is the clock that stamps the lines, so everything in a run goes by the same time
  */
 export function createRunLog(dir, runId, now = Date.now) {
-  mkdirSync(dir, { recursive: true });
   const path = join(dir, `${runId}.jsonl`);
+  const fullPath = fullLogPath(dir, runId);
+  mkdirSync(dirname(fullPath), { recursive: true });
+  if (existsSync(path) && !existsSync(fullPath)) copyFileSync(path, fullPath);
   // A power cut can leave half a line. Without this the next line would be lost with it.
-  if (existsSync(path) && !readFileSync(path, "utf8").endsWith("\n")) appendFileSync(path, "\n");
+  for (const file of [path, fullPath]) {
+    if (existsSync(file) && !readFileSync(file, "utf8").endsWith("\n")) appendFileSync(file, "\n");
+  }
 
-  const all = () => readRunLog(path);
+  const write = (file, line) => appendFileSync(file, `${JSON.stringify(line)}\n`);
+  const all = () => readRunLog(fullPath);
   const read = (event) => all().filter((line) => line.event === event);
   let last = null;
   const withContext = (context) => {
-    const log = (event, fields = {}) => {
-      const time = new Date(now()).toISOString();
-      appendFileSync(path, `${JSON.stringify({ time, runId, event, ...context, ...fields })}\n`);
-      if (!ROUTINE.has(event)) last = { event, id: fields.id };
+    const alias = context.private ?? context.cleanup;
+    const publicContext = alias ? { repo: alias, cycle: context.cycle, redacted: true } : context;
+    const log = (event, fields = {}, publicFields = alias ? countsIn(fields) : fields) => {
+      const head = { time: new Date(now()).toISOString(), runId, event };
+      write(fullPath, { ...head, ...context, ...fields });
+      write(path, { ...head, ...publicContext, ...publicFields });
+      if (!ROUTINE.has(event)) last = { event, id: alias ? undefined : fields.id };
     };
     const child = (more) => withContext({ ...context, ...more });
-    return Object.assign(log, { path, runId, now, context, all, read, child, last: () => last });
+    return Object.assign(log, { path, runId, now, context, all, read, child, public: () => readRunLog(path), last: () => last });
   };
   return withContext({});
 }

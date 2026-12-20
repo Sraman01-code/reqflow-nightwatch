@@ -13,7 +13,8 @@ export const newer = (version) => ({ current: "1.0.0", wanted: version, latest: 
 
 /**
  * A temporary Nightwatch folder next to a target repo with `folders`, and a stand-in npm that behaves as
- * `npm` says (see fake-npm.mjs). Every package in `npm.outdated` is a dependency at 1.0.0.
+ * `npm` says (see fake-npm.mjs). Every package in `npm.outdated` is a dependency at 1.0.0, or a dev dependency when
+ * it is listed under "<folder>-dev".
  * With `gh` the target counts as a GitHub repo, and a stand-in gh behaves as `gh` says (see fake-gh.mjs).
  */
 export function sandbox(t, npm, { folders = ["backend", "frontend"], changes = {}, gh } = {}) {
@@ -26,21 +27,30 @@ export function sandbox(t, npm, { folders = ["backend", "frontend"], changes = {
   const target = path("target");
   const git = (dir, ...args) => execFileSync(GIT, args, { cwd: dir, encoding: "utf8" }).trim();
 
-  for (const folder of folders) {
-    const names = Object.keys(npm.outdated?.[folder] ?? {});
-    const manifest = {
-      scripts: { build: "build", test: "test" },
-      dependencies: Object.fromEntries(names.map((name) => [name, "^1.0.0"])),
-    };
-    const packages = Object.fromEntries(names.map((name) => [`node_modules/${name}`, { version: "1.0.0" }]));
-    mkdirSync(join(target, folder), { recursive: true });
-    writeFileSync(join(target, folder, "package.json"), JSON.stringify(manifest));
-    writeFileSync(join(target, folder, "package-lock.json"), JSON.stringify({ packages }));
-  }
-  writeFileSync(join(target, ".gitignore"), "node_modules/\n");
-  git(target, "init", "--quiet", "--initial-branch=main");
-  git(target, "add", ".");
-  git(target, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "-m", "init");
+  const makeRepo = (dir, inFolders) => {
+    for (const folder of inFolders) {
+      const [names, devNames] = [folder, `${folder}-dev`].map((key) => Object.keys(npm.outdated?.[key] ?? {}));
+      const ranges = (list) => Object.fromEntries(list.map((name) => [name, "^1.0.0"]));
+      const manifest = {
+        scripts: { build: "build", test: "test" },
+        dependencies: ranges(names),
+        ...(devNames.length > 0 && { devDependencies: ranges(devNames) }),
+      };
+      const packages = Object.fromEntries([
+        ...names.map((name) => [`node_modules/${name}`, { version: "1.0.0" }]),
+        ...devNames.map((name) => [`node_modules/${name}`, { version: "1.0.0", dev: true }]),
+      ]);
+      mkdirSync(join(dir, folder), { recursive: true });
+      writeFileSync(join(dir, folder, "package.json"), JSON.stringify(manifest));
+      writeFileSync(join(dir, folder, "package-lock.json"), JSON.stringify({ packages }));
+    }
+    writeFileSync(join(dir, ".gitignore"), "node_modules/\n");
+    git(dir, "init", "--quiet", "--initial-branch=main");
+    git(dir, "add", ".");
+    git(dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "-m", "init");
+    return dir;
+  };
+  makeRepo(target, folders);
 
   const npmPath = path("fake-npm.mjs");
   writeFileSync(npmPath, readFileSync(join(import.meta.dirname, "fake-npm.mjs")), { mode: 0o755 });
@@ -72,12 +82,15 @@ export function sandbox(t, npm, { folders = ["backend", "frontend"], changes = {
     },
   ];
   const names = (dir) => (existsSync(path(dir)) ? readdirSync(path(dir)).sort() : []);
+  const runs = () => names("runs").filter((file) => file.endsWith(".jsonl")); // without the folder private/
   const lines = (file) => (existsSync(path(file)) ? readFileSync(path(file), "utf8").trim().split("\n") : []);
 
   return {
     path,
     git,
     target,
+    /** Makes another target repo with these folders and returns its path. */
+    makeRepo: (name, inFolders) => makeRepo(path(name), inFolders),
     behave,
     /** Runs Nightwatch to its end, or until it is killed. */
     run: (changed) => spawnSync(...command(changed)),
@@ -108,7 +121,7 @@ export function sandbox(t, npm, { folders = ["backend", "frontend"], changes = {
     },
     reports: () => names("reports"),
     rejections: () => Object.values(JSON.parse(readFileSync(path(".omega", "rejections.json"), "utf8"))).flatMap(({ items }) => items),
-    runs: () => names("runs"),
+    runs,
     npmCalls: () => lines("npm-calls.txt"),
     ghCalls: () => lines("gh-calls.txt"),
     /** What each `git push` was asked to push. */
@@ -120,7 +133,7 @@ export function sandbox(t, npm, { folders = ["backend", "frontend"], changes = {
       Object.assign(github.prs.find((pr) => pr.number === number), fields);
       writeFileSync(path("github.json"), JSON.stringify(github));
     },
-    events: () => names("runs").flatMap((file) => lines(join("runs", file)).map((line) => JSON.parse(line))),
+    events: () => runs().flatMap((file) => lines(join("runs", file)).map((line) => JSON.parse(line))),
     /** The clone of the newest run, and the Nightwatch branches in it. */
     clone: () => path("work", names("work").at(-1)),
     branches: (dir) => git(dir, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/nightwatch/").split("\n").filter(Boolean),

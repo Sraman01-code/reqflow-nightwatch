@@ -30,27 +30,36 @@ export function plainSentence(update) {
   return `${what} was refused: ${why}.`;
 }
 
-/** What happened in a run or a night, worked out from the events of its log and nothing else. */
-export function readFacts(events) {
+/**
+ * What happened in a run or a night, worked out from the events of its log and nothing else. The public log only has
+ * counts of private targets: their events are `redacted`, and count for the totals but not as updates.
+ */
+export function readFacts(allEvents) {
+  const events = allEvents.filter(({ redacted }) => !redacted);
+  return { ...readTotals(allEvents), ...readDetails(events, readTargets(allEvents)), privateTargets: readPrivateTargets(allEvents) };
+}
+
+function readTargets(events) {
+  const { runId, config = {}, night } = events.find(({ event }) => event === "run.started") ?? events.find((entry) => entry.runId) ?? {};
+  return { runId, config, night, targets: config.targets ?? [config.target].filter(Boolean) };
+}
+
+/** The last counts of each private target. */
+function readPrivateTargets(events) {
+  const summaries = events.filter(({ event, redacted }) => event === "private.summary" && redacted);
+  return [...new Map(summaries.map((summary) => [summary.repo, summary])).values()];
+}
+
+function readTotals(events) {
   const of = (name) => events.filter(({ event }) => event === name);
   const times = events.map(({ time }) => time).filter(Boolean);
   const crashes = events.flatMap(({ event }, i) => (event === "run.resumed" ? [crashBefore(events, i)] : []));
-  const { runId, config = {}, night } = of("run.started")[0] ?? events.find((entry) => entry.runId) ?? {};
-  const targets = config.targets ?? [config.target].filter(Boolean);
-  const pullRequests = readPullRequests(events);
-  const updates = readUpdates(events, { pullRequests, severalTargets: targets.length > 1 });
-  const withStatus = (...statuses) => updates.filter(({ status }) => statuses.includes(status));
-  const waiting = waitingSince(updates, pullRequests);
-  const refused = withStatus("rejected", "failed");
-  const ready = withStatus("ready").filter(isStillOpen);
-  const drafts = withStatus("draft").filter(isStillOpen);
-  const stillOpen = withStatus("already-open").filter(isStillOpen);
-
+  const { runId, config, night, targets } = readTargets(events);
   return {
     runId,
     targets,
     /** The targets that no SonarQube check runs for. */
-    uncheckedTargets: targets.filter((target) => (config.gates?.[target] ?? config.gate) === TESTS_ONLY),
+    uncheckedTargets: targets.filter((target) => (config.options?.[target]?.gate ?? config.gate) === TESTS_ONLY),
     startedAt: times[0],
     endedAt: times.at(-1),
     totalMs: Date.parse(times.at(-1)) - Date.parse(times[0]),
@@ -66,20 +75,48 @@ export function readFacts(events) {
     },
     crashes,
     stoppedLeftovers: of("leftover.stopped").length,
+    failure: of("run.failed").length > 0,
+    writer: events.findLast(({ event }) => event === "reporter.finished" || event === "reporter.fallback"),
+  };
+}
+
+function readDetails(events, { targets }) {
+  const pullRequests = readPullRequests(events);
+  const updates = readUpdates(events, { pullRequests, severalTargets: targets.length > 1 });
+  const withStatus = (...statuses) => updates.filter(({ status }) => statuses.includes(status));
+  const waiting = waitingSince(updates, pullRequests);
+  const refused = withStatus("rejected", "failed");
+  const ready = withStatus("ready").filter(isStillOpen);
+  const drafts = withStatus("draft").filter(isStillOpen);
+  const stillOpen = withStatus("already-open").filter(isStillOpen);
+
+  return {
     updates,
     opened: updates.filter(({ openedPr }) => openedPr),
     ready,
     drafts,
     waiting,
-    changes: of("pr.changed"),
+    changes: events.filter(({ event }) => event === "pr.changed"),
     refused,
     /** The updates the opening paragraph tells about, failures first. */
     story: [...refused, ...ready, ...drafts, ...withStatus("fixed"), ...stillOpen, ...withStatus("held")].slice(0, MAX_STORY),
     skipped: withStatus("skipped", "deferred"),
+    left: readLeft(events),
     human: humanTasks({ events, updates, waiting, pullRequests }),
-    failure: of("run.failed").at(-1)?.error,
-    writer: events.findLast(({ event }) => event === "reporter.finished" || event === "reporter.fallback"),
   };
+}
+
+/** How many updates of each target its last cycle left for later because of a limit, as { repo, count, reason }. */
+function readLeft(events) {
+  const last = new Map();
+  for (const { event, repo, id, left, leftBecause, reason } of events) {
+    if (event === "queue.built") last.set(repo, { repo, inQueue: left ?? 0, ids: new Set(), reason: leftBecause });
+    if (event === "item.left" && last.has(repo)) {
+      last.get(repo).ids.add(id);
+      last.get(repo).reason = reason;
+    }
+  }
+  return [...last.values()].map(({ inQueue, ids, ...rest }) => ({ ...rest, count: inQueue + ids.size })).filter(({ count }) => count > 0);
 }
 
 /** Each open pull request as it was last seen, by URL. */
@@ -101,7 +138,8 @@ function readUpdates(events, { pullRequests, severalTargets }) {
     if (!fields.id) continue;
     const key = JSON.stringify([repo, cycle, fields.id]);
     const change = (more) => handled.set(key, { ...handled.get(key), ...more });
-    if (event.startsWith("item.") && event !== "item.repeat") change({ ...fields, repo });
+    if (event.startsWith("item.") && event !== "item.repeat" && event !== "item.left") change({ ...fields, repo });
+    if (event === "test.failed" || (event === "test.finished" && fields.checks?.test === "passed")) change({ tested: true });
     if (event === "open_pr.finished") change({ openedPr: fields.pr });
     if (event === "rejection.saved" && handled.has(key)) change({ remembered: true });
     if (event === "branch.started") change({}); // so that a later "rejection.saved" finds it
@@ -160,7 +198,7 @@ export function lastSignOfLife(events) {
   const [, step, state] = STEP_EVENT.exec(lastStep?.event) ?? [];
   return {
     lastSeen: events.findLast(({ time }) => time)?.time,
-    during: state === "started" ? { step, id: lastStep.id } : null,
+    during: state === "started" ? { step, id: lastStep.id, redacted: lastStep.redacted } : null,
   };
 }
 

@@ -11,9 +11,10 @@ const QUIET = ["--no-audit", "--no-fund"];
  * The steps Scout runs for each queue item, in order, as { name: async (item) => item }. Each one is an
  * Omega checkpoint, and each can safely run again if it was cut off. An item that has a `status` is
  * decided, so the steps after that pass it on. No step throws: a failed Omega run could not be resumed.
- * `known(item)` returns the status of an update that needs no work.
+ * `known(item)` returns the status of an update that needs no work. `limitReached()` says why no more pull requests
+ * may be opened, if so: then testing the rest would be wasted work.
  */
-export function fixerSteps({ config, repo, exec, log, deadline, rejections, known }) {
+export function fixerSteps({ config, repo, exec, log, deadline, rejections, known, limitReached }) {
   if (config.dryRun) return { plan: async (item) => planOnly(item, log) };
 
   const npm = (args, cwd, step, env = {}) =>
@@ -42,6 +43,8 @@ export function fixerSteps({ config, repo, exec, log, deadline, rejections, know
   const steps = {
     async branch(item) {
       if (log.now() >= deadline) return { status: "deferred", reason: "time budget used up" };
+      const limit = limitReached();
+      if (limit) return { status: "left", reason: limit };
       await repo.reset();
       const dir = join(repo.dir, item.folder);
       const target = item.target ?? (await newestInRange(item, dir));
@@ -202,9 +205,10 @@ export function parseUpdateTitle(title = "") {
 }
 
 function commitMessage(item) {
-  const { risk, security, checks } = item;
+  const { risk, security, checks, dev } = item;
   const details = [
     `Risk: ${risk}`,
+    dev ? "Dev dependency" : "",
     security ? `Security fix: ${security}` : "",
     `Build: ${checks.build}`,
     `Tests: ${checks.test}`,

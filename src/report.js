@@ -1,15 +1,53 @@
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { TESTS_ONLY } from "./config.js";
 import { lastSignOfLife, plainSentence, readFacts } from "./report-facts.js";
 import { toHtml, toMarkdown } from "./report-render.js";
-import { readRunLog } from "./run-log.js";
+import { fullLogPath, readRunLog } from "./run-log.js";
 
-/** Writes reports/<run-id>.md and .html from the run's log alone, and returns their paths. */
+/**
+ * Writes reports/<run-id>.md and .html from the run's public log alone, and returns their paths. If there are private
+ * targets, a full report goes next to the full log in runs/private/, as `full` in the result.
+ */
 export function writeReport({ log, reportsDir }) {
-  const files = saveReport({ facts: readFacts(log.all()), runId: log.runId, reportsDir });
+  logPrivateSummaries(log);
+  const files = {
+    ...saveReport({ facts: readFacts(log.public()), runId: log.runId, reportsDir }),
+    ...saveFullReport({ events: log.all(), runId: log.runId, runsDir: dirname(log.path) }),
+  };
   log("report.written", files);
   return files;
+}
+
+/** Logs what may be known about each private target so far: only counts. The public report has them from there. */
+export function logPrivateSummaries(log) {
+  for (const { alias, counts } of privateSummaries(log.all())) log.child({ private: alias })("private.summary", counts, counts);
+}
+
+function privateSummaries(events) {
+  const aliases = [...new Set(events.map((entry) => entry.private).filter(Boolean))];
+  return aliases.map((alias) => {
+    const facts = readFacts(events.filter((entry) => entry.private === alias));
+    const withStatus = (status) => facts.updates.filter((update) => update.status === status).length;
+    const counts = {
+      tested: facts.updates.filter(({ tested }) => tested).length,
+      drafts: withStatus("draft"),
+      ready: withStatus("ready"),
+      refused: facts.refused.length,
+      held: withStatus("held"),
+      skipped: facts.skipped.length,
+      waiting: facts.waiting.length,
+      changes: facts.changes.length,
+      left: facts.left.reduce((sum, { count: more }) => sum + more, 0),
+      human: facts.human.length,
+    };
+    return { alias, counts };
+  });
+}
+
+function saveFullReport({ events, runId, runsDir }) {
+  if (!events.some((entry) => entry.private)) return {};
+  return { full: saveReport({ facts: readFacts(events), runId, reportsDir: dirname(fullLogPath(runsDir, runId)) }) };
 }
 
 /** The same for a run that was killed and never continued. Needs nothing but the log, and leaves it as it is. */
@@ -17,10 +55,18 @@ export function reportFromLog({ rootDir, runId }) {
   const runsDir = join(rootDir, "runs");
   const file = existsSync(runsDir) && readdirSync(runsDir).find((name) => name === `${runId}.jsonl`);
   if (!file) throw new Error("There is no log of that run in runs/");
-  const events = readRunLog(join(runsDir, file));
+  const id = file.slice(0, -".jsonl".length);
+  const fullPath = fullLogPath(runsDir, id);
+  const full = existsSync(fullPath) ? readRunLog(fullPath) : [];
+  // The last counts in the public log can be older than the kill.
+  const summaries = privateSummaries(full).map(({ alias, counts }) => ({ event: "private.summary", repo: alias, redacted: true, ...counts }));
+  const events = [...readRunLog(join(runsDir, file)), ...summaries];
   const isFinished = events.some(({ event }) => event === "run.finished" || event === "run.failed");
   const facts = { ...readFacts(events), cutOff: isFinished ? null : lastSignOfLife(events) };
-  return saveReport({ facts, runId: file.slice(0, -".jsonl".length), reportsDir: join(rootDir, "reports") });
+  return {
+    ...saveReport({ facts, runId: id, reportsDir: join(rootDir, "reports") }),
+    ...saveFullReport({ events: full, runId: id, runsDir }),
+  };
 }
 
 function saveReport({ facts, runId, reportsDir }) {
@@ -39,6 +85,7 @@ export function reportBlocks(facts) {
     { title: `Nightwatch report, ${facts.startedAt?.slice(0, 10) ?? "unknown date"}` },
     { lead: summaryLine(facts) },
     ...(story.length > 0 ? [{ text: story.join(" ") }] : []),
+    ...privateBlocks(facts),
     { heading: "Pull requests opened" },
     ...openedBlocks(facts),
     { heading: "Still waiting from earlier runs" },
@@ -47,9 +94,9 @@ export function reportBlocks(facts) {
     { heading: "Updates refused" },
     ...refusedBlocks(facts),
     { heading: "Skipped" },
-    ...listOr(facts.skipped.map((update) => [label(update), `. ${update.reason}`]), "Nothing was skipped."),
+    ...listOr([...facts.skipped.map((update) => [label(update), `. ${update.reason}`]), ...facts.left.map(leftLine)], "Nothing was skipped."),
     { heading: "Needs a human" },
-    ...listOr(facts.human.map(humanLine), "Nothing."),
+    ...listOr([...facts.human.map(humanLine), ...facts.privateTargets.filter(({ human }) => human > 0).map(privateHumanLine)], "Nothing."),
     { heading: "Time and steps" },
     timeTable(facts),
     { heading: "Crashes and resumes" },
@@ -60,7 +107,7 @@ export function reportBlocks(facts) {
 
 const sentenceOf = ({ writer }, { id }) => writer?.sentences?.find((sentence) => sentence.id === id);
 
-function summaryLine({ ready, drafts, waiting, refused, skipped, human, updates, crashes, failure, cutOff }) {
+function summaryLine({ ready, drafts, waiting, refused, skipped, left, human, updates, targets, privateTargets, crashes, failure, cutOff }) {
   const urgent = waiting.filter(({ security }) => security).length;
   const parts = [
     `${count(ready, "pull request")} ready for review`,
@@ -68,13 +115,50 @@ function summaryLine({ ready, drafts, waiting, refused, skipped, human, updates,
     ...(waiting.length > 0 ? [`${waiting.length} still waiting from earlier runs (${urgent} with a security fix)`] : []),
     `${count(refused, "update")} refused`,
     `${skipped.length} skipped`,
+    ...(left.length > 0 ? [`${left.reduce((sum, { count: more }) => sum + more, 0)} left for later`] : []),
     `${count(human, "thing")} for a human to look at`,
   ];
-  const result = updates.length === 0 && human.length === 0 ? "No updates were due." : `${parts.join(", ")}.`;
+  const isQuiet = updates.length === 0 && human.length === 0 && left.length === 0;
+  const nothing = privateTargets.length > 0 ? "No updates were due in the public targets." : "No updates were due.";
+  const hasPublicTargets = targets.length === 0 || targets.length > privateTargets.length;
+  const publicResult = hasPublicTargets ? [isQuiet ? nothing : `${parts.join(", ")}.`] : [];
+  const result = [...publicResult, ...privateTargets.map((target) => `${capital(target.repo)}: ${privateCounts(target).slice(0, 2).join(", ")}.`)].join(" ");
   const crashed = crashes.length > 0 ? ` The run was cut off and resumed ${count(crashes, "time")}.` : "";
   const unfinished = cutOff ? "The log ends before the run was done. " : "";
   return `${unfinished}${failure ? "The run failed before it was done. " : ""}${result}${crashed}`;
 }
+
+function privateBlocks({ privateTargets }) {
+  if (privateTargets.length === 0) return [];
+  return [
+    { heading: "Private targets" },
+    { text: "Only counts are given here. The details are in runs/private/, which is never committed." },
+    { list: privateTargets.map((target) => [{ strong: `${capital(target.repo)}:` }, ` ${privateCounts(target).join(", ")}`]) },
+  ];
+}
+
+/** The first two are always there, the rest only when there is something to tell. */
+function privateCounts({ tested, drafts, ready, refused, held, skipped, waiting, changes, left, human }) {
+  const rest = [
+    [ready, "ready for review"],
+    [refused, "refused"],
+    [held, "on hold for a human to decide"],
+    [skipped, "skipped"],
+    [waiting, "still waiting for review from earlier runs"],
+    [changes, "changed on GitHub"],
+    [left, "left for later"],
+    [human, "to look at in all"],
+  ];
+  return [
+    `${number(tested, "update")} tested`,
+    `${number(drafts, "draft PR")} opened`,
+    ...rest.filter(([amount]) => amount > 0).map(([amount, what]) => `${amount} ${what}`),
+  ];
+}
+
+const privateHumanLine = ({ repo, human }) => [{ strong: `${capital(repo)}:` }, ` ${number(human, "thing")} to look at, listed in runs/private/`];
+
+const leftLine = ({ count: amount, repo, reason }) => `${number(amount, "more update")}${repo ? ` of ${repo}` : ""} left for later. ${reason}`;
 
 const OPENED_RESULT = {
   ready: "Passed the quality gate, ready for review",
@@ -208,6 +292,7 @@ function crashBlocks({ crashes, stoppedLeftovers, cutOff }) {
 
 function crashPlace(during) {
   if (!during) return "Cut off while no update was being worked on. ";
+  if (during.redacted) return `Cut off during the ${during.step} step of an update of a private target. `;
   return during.id ? `Cut off during the ${during.step} step of ${during.id}. ` : "Cut off while Reporter was writing. ";
 }
 
@@ -223,11 +308,13 @@ function writerNote(facts) {
 
 const listOr = (items, empty) => [items.length > 0 ? { list: items } : { text: empty }];
 const place = (folder) => (folder === "." ? "the repo root" : folder);
-const label = ({ name, current, target, folder, repo }) => [
+const label = ({ name, current, target, folder, repo, dev }) => [
   { code: name },
-  ` ${current ?? "unknown version"} to ${target ?? "the newest in range"} in ${place(folder)}${repo ? ` of ${repo}` : ""}`,
+  `${dev ? " (dev)" : ""} ${current ?? "unknown version"} to ${target ?? "the newest in range"} in ${place(folder)}${repo ? ` of ${repo}` : ""}`,
 ];
-const count = ({ length }, noun) => `${length} ${noun}${length === 1 ? "" : "s"}`;
+const number = (amount, noun) => `${amount} ${noun}${amount === 1 ? "" : "s"}`;
+const count = ({ length }, noun) => number(length, noun);
+const capital = (text) => text[0].toUpperCase() + text.slice(1);
 const clock = (time) => (time ? `${time.slice(0, 10)} ${time.slice(11, 19)} UTC` : "unknown");
 
 export function duration(ms) {

@@ -50,13 +50,15 @@ export async function openSession({ rootDir, config, log }) {
   const openRepo = (name, logTo = log) =>
     workRepo({ dir: join(workDir, log.runId, name), gitPath: config.gitPath, exec: execWith(logTo) });
   if (!config.dryRun) {
-    await cleanAbandonedRuns({ workDir, log, open: (dir) => workRepo({ dir, gitPath: config.gitPath, exec: execWith(log) }) });
+    const cleanupLog = log.child({ cleanup: "earlier runs" }); // nobody knows any more which of those were private
+    const open = (dir) => workRepo({ dir, gitPath: config.gitPath, exec: execWith(cleanupLog) });
+    await cleanAbandonedRuns({ workDir, log, cleanupLog, open });
   }
   return { execWith, activity, openRepo };
 }
 
 /** A killed run that is not continued can leave an update half done. Its finished branches stay. */
-async function cleanAbandonedRuns({ workDir, log, open }) {
+async function cleanAbandonedRuns({ workDir, log, cleanupLog, open }) {
   if (!existsSync(workDir)) return;
   const abandoned = readdirSync(workDir).filter((name) => RUN_ID.test(name) && name !== log.runId);
   for (const id of abandoned) {
@@ -66,12 +68,12 @@ async function cleanAbandonedRuns({ workDir, log, open }) {
         repo.removeGitLocks();
         if (await repo.isComplete()) {
           const deleted = await repo.reset();
-          if (deleted.length > 0) log("branch.deleted", { abandonedRun: id, branches: deleted });
+          if (deleted.length > 0) cleanupLog("branch.deleted", { abandonedRun: id, branches: deleted });
         } else {
           rmSync(dir, { recursive: true, force: true });
         }
       } catch (error) {
-        log("cleanup.failed", { abandonedRun: id, error: error.message });
+        log("cleanup.failed", { abandonedRun: id, error: error.message }, { abandonedRun: id, error: "see the full log" });
       }
     }
   }

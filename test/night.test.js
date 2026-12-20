@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { test } from "node:test";
-import { nightWindow } from "../src/night.js";
+import { nightWindow, withNightTimes } from "../src/night.js";
 import { advisoriesIn } from "../src/pull-requests.js";
 import { reportFromLog } from "../src/report.js";
 import { newer, resultOf, sandbox } from "./fixtures/sandbox.js";
@@ -195,7 +195,7 @@ test("each target of a night has its own gate mode", (t) => {
   const github = "https://github.com/test/target";
   const targets = [github, box.target];
   const night = { start: "23:00", end: "00:30", cycleMinutes: 30 };
-  resultOf(box.night({ start: "2026-12-18T23:00:00Z" }, { targets, night, gates: { [github]: "tests-only", [box.target]: "sonarcloud" } }));
+  resultOf(box.night({ start: "2026-12-18T23:00:00Z" }, { targets, night, options: { [github]: { gate: "tests-only" } } }));
   assert.deepEqual(box.github().prs.map(({ state, isDraft }) => [state, isDraft]), [["OPEN", true]]);
   const checks = named(box.events(), "pr.checked");
   assert.ok(checks.length >= 2 && checks.every(({ gate }) => gate === "tests-only"), "later cycles look at it again");
@@ -204,6 +204,81 @@ test("each target of a night has its own gate mode", (t) => {
   const { markdown } = box.report();
   assert.ok(markdown.includes("1 draft without a SonarQube check"), markdown);
   assert.ok(markdown.includes(`| No SonarQube check for | ${github} |`), markdown);
+});
+
+const SHORT = { start: "23:00", end: "00:30", cycleMinutes: 30 };
+const packages = (...names) => Object.fromEntries(names.map((name) => [name, newer("1.0.1")]));
+const perCycle = (events, name) => named(events, "cycle.started").map(({ cycle }) => named(events, name).filter((entry) => entry.cycle === cycle).length);
+
+test("a long queue is spread over the cycles", (t) => {
+  const box = sandbox(t, { outdated: { backend: packages("a", "b", "c", "d", "e", "f", "g") } }, { folders: ["backend"] });
+  const options = { [box.target]: { maxItemsPerCycle: 3 } };
+  resultOf(box.night({ start: "2026-12-18T23:00:00Z" }, { night: SHORT, options }));
+  const log = box.events();
+  assert.deepEqual(perCycle(log, "item.fixed").slice(0, 3), [3, 3, 1]);
+  assert.deepEqual(named(log, "queue.built").map(({ left }) => left).slice(0, 3), [4, 1, 0]);
+  assert.equal(box.npmCalls().filter((call) => call.startsWith("test ")).length, 7, "each one once");
+  assert.ok(!box.report().markdown.includes("left for later"));
+});
+
+test("a target at its own pull request limit is left alone, and the others go on", (t) => {
+  const npm = { outdated: { backend: packages("a", "b", "c", "d"), other: packages("x", "y", "z") } };
+  const box = sandbox(t, npm, { folders: ["backend"], gh: {} });
+  const github = "https://github.com/test/target";
+  const targets = [github, box.makeRepo("second", ["other"])];
+  resultOf(box.night({ start: "2026-12-18T23:00:00Z" }, { targets, night: SHORT, options: { [github]: { targetPullRequestLimit: 2 } } }));
+  assert.equal(box.github().prs.length, 2);
+  const tested = box.npmCalls().filter((call) => call.startsWith("test "));
+  assert.deepEqual(tested, ["test a", "test b", "test x", "test y", "test z"]);
+  const { markdown } = box.report();
+  assert.match(markdown, /2 more updates of test\/target left for later\. The limit of 2 pull requests per night for this target is reached/);
+});
+
+test("a fix that npm cannot find does not take a place in every cycle", (t) => {
+  const deep = { name: "deep", severity: "high", via: [{ title: "bad" }], fixAvailable: true };
+  const npm = { audit: { backend: { vulnerabilities: { deep } } }, fail: ["resolve deep"] };
+  const box = sandbox(t, npm, { folders: ["backend"] });
+  resultOf(box.night({ start: "2026-12-18T23:00:00Z" }, { night: { ...SHORT, end: "02:00" } }));
+  assert.ok(named(box.events(), "cycle.started").length >= 4);
+  assert.equal(count(box.npmCalls(), "resolve deep"), 2);
+});
+
+test("cycles never overlap: after a long one the next starts at once", (t) => {
+  const box = sandbox(t, { outdated: { backend: packages("a", "b") } }, { folders: ["backend"] });
+  resultOf(box.night({ start: "2026-12-18T23:00:00Z" }, { night: { start: "23:00", end: "23:40", cycleMinutes: 2 } }));
+  const cycles = box.events().filter(({ event }) => event.startsWith("cycle."));
+  assert.ok(cycles.length >= 6);
+  cycles.forEach(({ event, cycle }, i) => {
+    assert.deepEqual([event, cycle], [i % 2 === 0 ? "cycle.started" : "cycle.finished", Math.floor(i / 2) + 1]);
+  });
+  const minutes = (from, to) => (Date.parse(to.time) - Date.parse(from.time)) / MINUTE;
+  assert.ok(minutes(cycles[0], cycles[1]) > 2, "the first one took longer than cycleMinutes");
+  assert.ok(minutes(cycles[1], cycles[2]) <= 1);
+});
+
+test("a test night can start now and last an hour, also when it is killed in between", (t) => {
+  const box = sandbox(t, { outdated: { backend: packages("a") } }, { folders: ["backend"] });
+  const night = { start: "now", end: "+60m", cycleMinutes: 30 };
+  const events = [{ at: "2026-12-18T14:45:00Z", kill: true }];
+  assert.equal(box.night({ start: "2026-12-18T14:05:00Z", events }, { night }).signal, "SIGKILL");
+  const { cycles } = resultOf(box.night({ start: "2026-12-18T14:50:00Z" }, { night }));
+  const log = box.events();
+  assert.equal(box.runs().length, 1);
+  assert.equal(named(log, "cycle.started")[0].time, "2026-12-18T14:05:00.000Z");
+  assert.ok(cycles >= 2 && cycles <= 3, `${cycles} cycles`);
+  assert.ok(log.at(-1).time >= "2026-12-18T15:05" && log.at(-1).time < "2026-12-18T15:20", log.at(-1).time);
+  assert.match(box.report().markdown, /now to \+60m UTC \(2026-12-18 14:05:00 UTC to 2026-12-18 15:05:00 UTC\)/);
+});
+
+test("--start and --end are checked, and replace only what is given", () => {
+  const config = { night: { start: "23:00", end: "07:00", cycleMinutes: 30 } };
+  const night = (times) => withNightTimes(config, times).night;
+  assert.deepEqual(night({}), config.night);
+  assert.deepEqual(night({ start: "now", end: "+60m" }), { start: "now", end: "+60m", cycleMinutes: 30 });
+  assert.equal(night({ end: "+8h" }).start, "23:00");
+  for (const start of ["later", "+5m", "24:00", ""]) assert.throws(() => night({ start }), /--start must be "now" or a time/);
+  for (const end of ["now", "60m", "+0m", "+25h", "+60", "+1.5h"]) assert.throws(() => night({ end }), /--end must be a time/);
+  assert.throws(() => night({ end: "23:00" }), /must differ/);
 });
 
 test("a night needs dryRun to be off", (t) => {
@@ -222,6 +297,11 @@ test("nightWindow finds the night that is going on, or the next one", () => {
   const sameDay = { start: "01:00", end: "07:30" };
   assert.deepEqual(nightWindow(sameDay, at(18, 3)), { startsAt: at(18, 1), endsAt: at(18, 7, 30) });
   assert.deepEqual(nightWindow(sameDay, at(18, 8)), { startsAt: at(19, 1), endsAt: at(19, 7, 30) });
+  const noon = at(18, 12);
+  assert.deepEqual(nightWindow({ start: "now", end: "+90m" }, noon), { startsAt: noon, endsAt: at(18, 13, 30) });
+  assert.deepEqual(nightWindow({ start: "now", end: "14:00" }, noon), { startsAt: noon, endsAt: at(18, 14) });
+  assert.deepEqual(nightWindow({ start: "now", end: "07:00" }, noon), { startsAt: noon, endsAt: at(19, 7) });
+  assert.deepEqual(nightWindow({ start: "22:00", end: "+6h" }, at(19, 3)), { startsAt: at(18, 22), endsAt: at(19, 4) });
 });
 
 test("advisoriesIn reads back what Gatekeeper wrote", () => {

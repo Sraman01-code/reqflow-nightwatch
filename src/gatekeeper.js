@@ -27,7 +27,7 @@ const STATUS = {
  * the steps in between pass it on, and `verdict` acts on it. None when the target is not on GitHub.
  * With the gate mode "tests-only" nothing asks SonarQube Cloud, and the pull request stays a draft.
  */
-export function gatekeeperSteps({ config, repo, exec, log, rejections }) {
+export function gatekeeperSteps({ config, repo, exec, log, rejections, limitReached }) {
   const github = githubRepo(config.target);
   if (!github) return {};
   if (config.dryRun) return { plan_pr: async (item) => planOnly(item, config, log) };
@@ -46,11 +46,8 @@ export function gatekeeperSteps({ config, repo, exec, log, rejections }) {
     async push(item) {
       const { risk, branch, commit } = item;
       if (risk === "red") return decided("held", "Major update: a human has to decide");
-      const isOther = ({ repo: target, pr }) => target !== log.context.repo || pr.branch !== branch;
-      const opened = new Set(log.read("open_pr.finished").filter(isOther).map(({ pr }) => pr.url));
-      if (opened.size >= config.maxPullRequestsPerNight) {
-        return decided("held", `The limit of ${config.maxPullRequestsPerNight} pull requests per night is reached`);
-      }
+      const limit = limitReached(branch); // Fixer stops before this, but this is where it really matters
+      if (limit) return decided("held", limit);
 
       const remote = await repo.remoteCommit(branch);
       if (remote === commit) return {}; // a run killed right after pushing has done this already
@@ -199,7 +196,7 @@ function planOnly(item, { maxPullRequestsPerNight, gate }, log) {
   return item;
 }
 
-function pullRequestBody({ name, folder, current, target, bump, risk, advisories = [], checks }, { runId, gate }) {
+function pullRequestBody({ name, folder, current, target, bump, risk, advisories = [], checks, dev }, { runId, gate }) {
   const isChecked = gate !== TESTS_ONLY;
   const warning = [
     "> [!WARNING]",
@@ -209,6 +206,7 @@ function pullRequestBody({ name, folder, current, target, bump, risk, advisories
   ];
   const rows = [
     ["Package", `\`${name}\` in \`${folder === "." ? "the repo root" : folder}\``],
+    ...(dev ? [["Used for", "development only"]] : []),
     ["Old version", current ?? "unknown"],
     ["New version", target],
     ["Risk", `${risk} (${bump})`],

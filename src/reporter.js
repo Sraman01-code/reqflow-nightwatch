@@ -54,7 +54,7 @@ export function reporterSteps({ config, log, reportsDir }) {
 
   const collect = step("collect_facts", "Collect the facts of the run from its log", async () => {
     log("reporter.started", { model });
-    return briefFrom(readFacts(log.all()));
+    return briefFrom(readFacts(log.public())); // the model can be someone else's, so it sees nothing private
   });
   const reporter = agent({ id: "reporter", name: "Reporter", model, instructions: INSTRUCTIONS, output: OUTPUT, tools: [], temperature: 0 });
   return [
@@ -102,7 +102,7 @@ function describe(error) {
 function judge({ draft, config, log }) {
   const { model } = config.reporter;
   const fallback = (reason) => log("reporter.fallback", { model, reason });
-  const facts = readFacts(log.all());
+  const facts = readFacts(log.public());
   if (facts.story.length === 0) return fallback("there was no update to write about");
   if (draft?.failure) {
     const minutes = config.stepTimeoutMinutes.report;

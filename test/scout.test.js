@@ -46,6 +46,21 @@ test("a finished run, or a killed one with another config, is not continued", (t
   assert.equal(box.runs().length, 3);
 });
 
+test("dev dependencies are in the queue and the report, marked as dev", (t) => {
+  const npm = { outdated: { backend: { a: newer("1.0.1") }, "backend-dev": { tool: newer("2.0.0") } } };
+  const box = sandbox(t, npm, { folders: ["backend"] });
+  const { items } = resultOf(box.run());
+  assert.deepEqual(items.map(({ id, dev, risk, status }) => [id, dev, risk, status]), [
+    ["backend:a", false, "green", "fixed"],
+    ["backend:tool", true, "red", "fixed"],
+  ]);
+  const manifest = JSON.parse(box.git(box.clone(), "show", `${items[1].branch}:backend/package.json`));
+  assert.deepEqual([manifest.devDependencies, manifest.dependencies], [{ tool: "^2.0.0" }, { a: "^1.0.0" }]);
+  const { markdown } = box.report();
+  assert.ok(markdown.includes("`tool` (dev) 1.0.0 to 2.0.0 in backend"), markdown);
+  assert.ok(markdown.includes("`a` 1.0.0 to 1.0.1 in backend"), markdown);
+});
+
 test("items past the time budget are deferred", (t) => {
   const box = sandbox(t, NPM);
   const { items } = resultOf(box.run({ timeBudgetMinutes: 0.0001 }));
