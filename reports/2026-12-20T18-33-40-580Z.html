@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Nightwatch report, 2026-12-20</title>
+<style>
+:root { color-scheme: light dark; --text: #1d2330; --muted: #5b6475; --line: #dfe3ea; --soft: #f5f6f9; --page: #fff; --link: #3454d1; }
+@media (prefers-color-scheme: dark) {
+  :root { --text: #e6e9f0; --muted: #9aa4b8; --line: #2d3444; --soft: #1c2230; --page: #131824; --link: #93a8ff; }
+}
+body { margin: 0; background: var(--page); color: var(--text); font: 16px/1.6 system-ui, sans-serif; }
+main { max-width: 52rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+h1 { font-size: 1.7rem; line-height: 1.25; margin: 0 0 1rem; }
+h2 { font-size: 1.2rem; margin: 2.5rem 0 .75rem; padding-bottom: .35rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1rem; margin: 1.5rem 0 .5rem; }
+a { color: var(--link); }
+.lead { font-size: 1.15rem; font-weight: 600; }
+blockquote { margin: 1rem 0; padding: .1rem 0 .1rem 1rem; border-left: 3px solid var(--line); color: var(--muted); }
+code, pre { font: .875em/1.5 ui-monospace, monospace; background: var(--soft); border-radius: 4px; }
+code { padding: .1em .35em; overflow-wrap: anywhere; }
+pre { padding: .85rem 1rem; overflow-x: auto; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .94rem; }
+th, td { text-align: left; vertical-align: top; padding: .5rem .75rem .5rem 0; border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font-weight: 600; }
+li { margin: .3rem 0; }
+.risk { display: inline-block; padding: 0 .55em; border-radius: 1em; font-size: .85em; font-weight: 600; color: #fff; background: #5b6475; }
+.risk.green { background: #1a7f37; }
+.risk.yellow { background: #ffd24d; color: #3a2c00; }
+.risk.red { background: #c62f2f; }
+</style>
+</head>
+<body>
+<main>
+<h1>Nightwatch report, 2026-12-20</h1>
+<p class="lead">6 pull requests ready for review, 1 still waiting from earlier runs (1 with a security fix), 1 update refused, 1 skipped, 3 left for later, 11 things for a human to look at. Private target: 9 updates tested, 9 draft PRs opened.</p>
+<p>serve-static 1.14.1 to a newer version was refused: npm found no newer serve-static in the current range. cors 2.8.5 to 2.8.6 passed its tests, passed the quality gate and is ready for review. dayjs 1.11.0 to 1.11.23 passed its tests, passed the quality gate and is ready for review. express 4.17.1 to 4.22.3 passed its tests, passed the quality gate and is ready for review. joi 17.6.0 to 17.13.9 passed its tests, passed the quality gate and is ready for review. lodash 4.17.20 to 4.18.1 passed its tests, passed the quality gate and is ready for review. morgan 1.10.0 to 1.12.1 passed its tests, passed the quality gate and is ready for review. minimist 1.2.5 is still waiting for review as it fixes a critical security issue, no upgrade was made.</p>
+<h2>Private targets</h2>
+<p>Only counts are given here. The details are in runs/private/, which is never committed.</p>
+<ul>
+<li><strong>Private target:</strong> 9 updates tested, 9 draft PRs opened, 76 left for later, 12 to look at in all</li>
+</ul>
+<h2>Pull requests opened</h2>
+<div class="scroll"><table>
+<thead><tr><th scope="col">PR</th><th scope="col">Update</th><th scope="col">Risk</th><th scope="col">Result</th><th scope="col">Security advisories</th></tr></thead>
+<tbody>
+<tr><td><a href="https://github.com/Sraman01-code/nightwatch-legacy-api/pull/1">#1</a></td><td><code>cors</code> 2.8.5 to 2.8.6 in the repo root of Sraman01-code/nightwatch-legacy-api</td><td><span class="risk green">green</span></td><td>Passed the quality gate, ready for review</td><td>None</td></tr>
+<tr><td><a href="https://github.com/Sraman01-code/nightwatch-legacy-api/pull/2">#2</a></td><td><code>dayjs</code> 1.11.0 to 1.11.23 in the repo root of Sraman01-code/nightwatch-legacy-api</td><td><span class="risk green">green</span></td><td>Passed the quality gate, ready for review</td><td>None</td></tr>
+<tr><td><a href="https://github.com/Sraman01-code/nightwatch-legacy-api/pull/3">#3</a></td><td><code>express</code> 4.17.1 to 4.22.3 in the repo root of Sraman01-code/nightwatch-legacy-api</td><td><span class="risk yellow">yellow</span></td><td>Passed the quality gate, ready for review</td><td>high: <a href="https://github.com/advisories/GHSA-qwcr-r2fm-qrc7">body-parser vulnerable to denial of service when url encoding is enabled</a>; low: <a href="https://github.com/advisories/GHSA-v422-hmwv-36x6">body-parser vulnerable to denial of service when invalid limit value silently disables size enforcement</a>; high: <a href="https://github.com/advisories/GHSA-27r3-jxmh-p828">body-parser vulnerable to Denial of Service via trailing bytes after a compressed request body</a>; high: <a href="https://github.com/advisories/GHSA-hrpp-h998-j3pp">qs vulnerable to Prototype Pollution</a>; low: <a href="https://github.com/advisories/GHSA-w7fw-mjwx-w883">qs&#39;s arrayLimit bypass in comma parsing allows denial of service</a>; moderate: <a href="https://github.com/advisories/GHSA-6rw7-vpxm-498p">qs&#39;s arrayLimit bypass in its bracket notation allows DoS via memory exhaustion</a>; moderate: <a href="https://github.com/advisories/GHSA-4mjr-xmp4-gh2g">qs: Denial of Service via Attacker Controlled isBuffer</a>; moderate: <a href="https://github.com/advisories/GHSA-6pq8-jhm2-2vcw">qs : qs.stringify with arrayFormat &#39;comma&#39; throws an uncaught TypeError on array elements carrying a non-callable own toString (DoS)</a>; low: <a href="https://github.com/advisories/GHSA-pxg6-pf52-xh8x">cookie accepts cookie name, path, and domain with out of bounds characters</a>; low: <a href="https://github.com/advisories/GHSA-qw6h-vgh9-j6wx">express vulnerable to XSS via response.redirect()</a>; moderate: <a href="https://github.com/advisories/GHSA-rv95-896h-c2vc">Express.js Open Redirect in malformed URLs</a>; high: <a href="https://github.com/advisories/GHSA-9wv6-86v2-598j">path-to-regexp outputs backtracking regular expressions</a>; high: <a href="https://github.com/advisories/GHSA-rhx6-c78j-4q9w">path-to-regexp contains a ReDoS</a>; high: <a href="https://github.com/advisories/GHSA-37ch-88jc-xwx2">path-to-regexp vulnerable to Regular Expression Denial of Service via multiple route parameters</a>; low: <a href="https://github.com/advisories/GHSA-m6fv-jmcg-4jfg">send vulnerable to template injection that can lead to XSS</a>; low: <a href="https://github.com/advisories/GHSA-cm22-4g7w-348p">serve-static vulnerable to template injection that can lead to XSS</a></td></tr>
+<tr><td><a href="https://github.com/Sraman01-code/nightwatch-legacy-api/pull/4">#4</a></td><td><code>joi</code> 17.6.0 to 17.13.9 in the repo root of Sraman01-code/nightwatch-legacy-api</td><td><span class="risk yellow">yellow</span></td><td>Passed the quality gate, ready for review</td><td>moderate: <a href="https://github.com/advisories/GHSA-q7cg-457f-vx79">joi has an uncaught RangeError on deeply nested input through recursive `link()` schemas</a>; low: <a href="https://github.com/advisories/GHSA-6w3j-5fw6-r9vr">joi: Prototype pollution via a `__proto__` language key in custom messages</a>; low: <a href="https://github.com/advisories/GHSA-gg4h-3hg2-grpc">joi: object().rename() with a template target can set the validated object&#39;s prototype</a>; moderate: <a href="https://github.com/advisories/GHSA-wr44-6hxh-3jwq">joi messages compilation allows prototype replacement through __proto__ error codes</a>; high: <a href="https://github.com/advisories/GHSA-6h2x-m376-mqjq">joi: Quadratic regular-expression backtracking in `Joi.string().isoDate()`</a>; high: <a href="https://github.com/advisories/GHSA-4528-x5fx-h6hg">joi: quadratic-time split in `string().email({ multiple: true })` allows denial of service</a></td></tr>
+<tr><td><a href="https://github.com/Sraman01-code/nightwatch-legacy-api/pull/5">#5</a></td><td><code>lodash</code> 4.17.20 to 4.18.1 in the repo root of Sraman01-code/nightwatch-legacy-api</td><td><span class="risk yellow">yellow</span></td><td>Passed the quality gate, ready for review</td><td>high: <a href="https://github.com/advisories/GHSA-35jh-r3h4-6jhm">Command Injection in lodash</a>; moderate: <a href="https://github.com/advisories/GHSA-29mw-wpgm-hmr9">Regular Expression Denial of Service (ReDoS) in lodash</a>; high: <a href="https://github.com/advisories/GHSA-r5fr-rjxr-66jc">lodash vulnerable to Code Injection via `_.template` imports key names</a>; moderate: <a href="https://github.com/advisories/GHSA-xxjr-mmjv-4gpg">Lodash has Prototype Pollution Vulnerability in `_.unset`, `_.omit`, and `_.pullAt` functions</a></td></tr>
+<tr><td><a href="https://github.com/Sraman01-code/nightwatch-legacy-api/pull/6">#6</a></td><td><code>morgan</code> 1.10.0 to 1.12.1 in the repo root of Sraman01-code/nightwatch-legacy-api</td><td><span class="risk yellow">yellow</span></td><td>Passed the quality gate, ready for review</td><td>moderate: <a href="https://github.com/advisories/GHSA-4vj7-5mj6-jm8m">morgan vulnerable to Log Forging via unneutralized control characters in :remote-user</a>; moderate: <a href="https://github.com/advisories/GHSA-jxfw-x594-9x9m">morgan vulnerable to Log Forging via unescaped Unicode line separators</a>; moderate: <a href="https://github.com/advisories/GHSA-9f6g-j8ch-79g4">morgan vulnerable to Log Injection via unescaped double quote in quoted log fields</a>; low: <a href="https://github.com/advisories/GHSA-76c9-3jph-rj3q">on-headers is vulnerable to http response header manipulation</a></td></tr>
+</tbody>
+</table></div>
+<h2>Still waiting from earlier runs</h2>
+<div class="scroll"><table>
+<thead><tr><th scope="col">PR</th><th scope="col">Update</th><th scope="col">Risk</th><th scope="col">Quality gate</th><th scope="col">Security advisories</th></tr></thead>
+<tbody>
+<tr><td><a href="https://github.com/Sraman01-code/nightwatch-demo-target/pull/1">#1</a></td><td><code>minimist</code> 1.2.5 to 1.2.8 in backend of Sraman01-code/nightwatch-demo-target</td><td><span class="risk green">green</span></td><td>Passed</td><td>critical: <a href="https://github.com/advisories/GHSA-xvch-5gv4-984h">Prototype Pollution in minimist</a></td></tr>
+</tbody>
+</table></div>
+<h2>Updates refused</h2>
+<h3><code>serve-static</code> 1.14.1 to the newest in range in the repo root of Sraman01-code/nightwatch-legacy-api</h3>
+<p>Risk: <span class="risk yellow">yellow</span>. Security fix (low). Exact reason from the log:</p>
+<pre>npm found no newer serve-static in the current range</pre>
+<h2>Skipped</h2>
+<ul>
+<li><code>chalk</code> 4.1.2 to 6.0.1 in backend of Sraman01-code/nightwatch-demo-target. Rejected on 2026-12-18: npm run test exited with 1</li>
+<li>3 more updates of Sraman01-code/nightwatch-legacy-api left for later. The limit of 15 pull requests per night is reached</li>
+</ul>
+<h2>Needs a human</h2>
+<ul>
+<li><strong>Review:</strong> <a href="https://github.com/Sraman01-code/nightwatch-demo-target/pull/1">pull request</a> for <code>minimist</code> 1.2.5 to 1.2.8 in backend of Sraman01-code/nightwatch-demo-target. It fixes a critical vulnerability</li>
+<li><strong>Review:</strong> <a href="https://github.com/Sraman01-code/nightwatch-legacy-api/pull/1">pull request</a> for <code>cors</code> 2.8.5 to 2.8.6 in the repo root of Sraman01-code/nightwatch-legacy-api</li>
+<li><strong>Review:</strong> <a href="https://github.com/Sraman01-code/nightwatch-legacy-api/pull/2">pull request</a> for <code>dayjs</code> 1.11.0 to 1.11.23 in the repo root of Sraman01-code/nightwatch-legacy-api</li>
+<li><strong>Review:</strong> <a href="https://github.com/Sraman01-code/nightwatch-legacy-api/pull/3">pull request</a> for <code>express</code> 4.17.1 to 4.22.3 in the repo root of Sraman01-code/nightwatch-legacy-api. It fixes a high vulnerability</li>
+<li><strong>Review:</strong> <a href="https://github.com/Sraman01-code/nightwatch-legacy-api/pull/4">pull request</a> for <code>joi</code> 17.6.0 to 17.13.9 in the repo root of Sraman01-code/nightwatch-legacy-api. It fixes a high vulnerability</li>
+<li><strong>Review:</strong> <a href="https://github.com/Sraman01-code/nightwatch-legacy-api/pull/5">pull request</a> for <code>lodash</code> 4.17.20 to 4.18.1 in the repo root of Sraman01-code/nightwatch-legacy-api. It fixes a high vulnerability</li>
+<li><strong>Review:</strong> <a href="https://github.com/Sraman01-code/nightwatch-legacy-api/pull/6">pull request</a> for <code>morgan</code> 1.10.0 to 1.12.1 in the repo root of Sraman01-code/nightwatch-legacy-api. It fixes a moderate vulnerability</li>
+<li><strong>Refused:</strong> <code>serve-static</code> 1.14.1 to the newest in range in the repo root of Sraman01-code/nightwatch-legacy-api. The next run tries it again</li>
+<li><strong>Decide:</strong> <code>jsonwebtoken</code> 8.5.1 to 9.0.3 in the repo root of Sraman01-code/nightwatch-legacy-api. Major update: a human has to decide</li>
+<li><strong>Decide:</strong> <code>uuid</code> 8.3.2 to 14.0.3 in the repo root of Sraman01-code/nightwatch-legacy-api. Major update: a human has to decide</li>
+<li><strong>Decide:</strong> <code>helmet</code> 4.6.0 to 9.0.0 in the repo root of Sraman01-code/nightwatch-legacy-api. Major update: a human has to decide</li>
+<li><strong>Private target:</strong> 12 things to look at, listed in runs/private/</li>
+</ul>
+<h2>Time and steps</h2>
+<div class="scroll"><table>
+<thead><tr><th scope="col">What</th><th scope="col">Value</th></tr></thead>
+<tbody>
+<tr><td>Started</td><td>2026-12-20 18:33:40 UTC</td></tr>
+<tr><td>Report written</td><td>2026-12-21 02:00:08 UTC</td></tr>
+<tr><td>Total time</td><td>7 h 26 min</td></tr>
+<tr><td>Planned night</td><td>now to 07:30 Asia/Calcutta (2026-12-20 18:33:40 UTC to 2026-12-21 02:00:00 UTC)</td></tr>
+<tr><td>Cycles finished</td><td>15, one every 30 min</td></tr>
+<tr><td>Heartbeats</td><td>112</td></tr>
+<tr><td>Longest silence in the log</td><td>4 min 0 s, not counting crashes</td></tr>
+<tr><td>Agent steps</td><td>319 finished, 1 failed</td></tr>
+<tr><td>Omega checkpoints saved</td><td>785</td></tr>
+<tr><td>Commands run</td><td>1359</td></tr>
+<tr><td>Targets</td><td>https://github.com/Sraman01-code/nightwatch-demo-target, https://github.com/Sraman01-code/nightwatch-legacy-api, private target</td></tr>
+<tr><td>No SonarQube check for</td><td>private target</td></tr>
+<tr><td>Run</td><td><code>2026-12-20T18-33-40-580Z</code></td></tr>
+</tbody>
+</table></div>
+<h2>Crashes and resumes</h2>
+<p>None. The run was never interrupted.</p>
+<blockquote>Every fact and number comes from the run log. The model ollama:qwen2.5:3b worded 1 of the 8 sentences under the summary.</blockquote>
+</main>
+</body>
+</html>
