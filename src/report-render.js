@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 
 /**
@@ -46,7 +47,10 @@ function md(text) {
   return isSafeLink(text.link) ? `[${md(text.text)}](${text.link})` : md(text.text);
 }
 
-/** A page without scripts or outside files, so it can be mailed or opened anywhere. */
+/**
+ * A page without scripts or outside files, so it can be mailed or opened anywhere. Its security policy allows
+ * nothing but our own style sheet, by its hash.
+ */
 export function toHtml(blocks) {
   const title = html(blocks.find((block) => block.title)?.title ?? "Nightwatch report");
   return `<!doctype html>
@@ -54,7 +58,7 @@ export function toHtml(blocks) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src '${STYLE_HASH}'">
 <title>${title}</title>
 <style>${STYLE}</style>
 </head>
@@ -135,3 +139,4 @@ li { margin: .3rem 0; }
 .risk.yellow { background: #ffd24d; color: #3a2c00; }
 .risk.red { background: #c62f2f; }
 `;
+const STYLE_HASH = `sha256-${createHash("sha256").update(STYLE).digest("base64")}`;

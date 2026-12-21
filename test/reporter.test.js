@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { test } from "node:test";
@@ -192,6 +193,15 @@ test("every outcome in the log is in the report", () => {
   const html = toHtml(blocks);
   assert.ok(html.includes("high: Bad | &lt;b&gt;thing&lt;/b&gt;"), "no markup from an advisory");
   assert.ok(!html.includes("javascript:") && !markdown.includes("javascript:"), "and no unsafe link");
+});
+
+test("the page's security policy allows its own style sheet and nothing else", () => {
+  const page = toHtml(reportBlocks(readFacts(sampleEvents())));
+  const [, style] = /<style>([\s\S]*?)<\/style>/.exec(page);
+  const hash = createHash("sha256").update(style).digest("base64");
+  assert.ok(page.includes(`content="default-src 'none'; style-src 'sha256-${hash}'"`), page.slice(0, 500));
+  assert.ok(!page.includes("unsafe-"));
+  assert.ok(!/<[^>]+ style=/.test(page), "a style attribute would be blocked");
 });
 
 test("test output cannot break out of its block", () => {
