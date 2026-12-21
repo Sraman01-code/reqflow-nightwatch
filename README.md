@@ -109,7 +109,7 @@ A real run clones the target's current commit into `work/<run-id>/` (a night int
 
 The finished branches wait in `work/<run-id>/`. Delete that folder once you no longer need them.
 
-A real run executes the updated packages' install scripts and the target's build and tests **with your user's permissions**. The log in `runs/` keeps the end of each command's output, so read it before you commit it.
+A real run executes the updated packages' install scripts and the target's build and tests **with your user's permissions**. The log in `runs/` keeps the end of each command's output, so read it before you commit it. In `runs/*.jsonl` and `reports/` your home folder is written as `~`.
 
 ### What Gatekeeper does
 

@@ -1,5 +1,6 @@
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { hideHome } from "./home.js";
 
 const ROUTINE = new Set(["heartbeat", "checkpoint", "command"]);
 
@@ -17,7 +18,7 @@ export const fullLogPath = (runsDir, runId) => join(runsDir, "private", `${runId
 /**
  * Returns log(event, fields), which appends one timestamped JSON line to two files. <dir>/private/<runId>.jsonl gets
  * everything. <dir>/<runId>.jsonl can be published: of private targets it only gets the event and its counts, unless
- * `publicFields` says what to write there.
+ * `publicFields` says what to write there. The home folder is ~ in all of its lines.
  * - log.child(context) adds the fields in `context` to every line. With `private: <alias>` (a private target) or
  *   `cleanup: <alias>` (clones that may be of one) the public line has that alias instead of the context
  * - log.all() returns every full line so far, including those from before the run was killed
@@ -36,7 +37,6 @@ export function createRunLog(dir, runId, now = Date.now) {
     if (existsSync(file) && !readFileSync(file, "utf8").endsWith("\n")) appendFileSync(file, "\n");
   }
 
-  const write = (file, line) => appendFileSync(file, `${JSON.stringify(line)}\n`);
   const all = () => readRunLog(fullPath);
   const read = (event) => all().filter((line) => line.event === event);
   let last = null;
@@ -45,17 +45,20 @@ export function createRunLog(dir, runId, now = Date.now) {
     const publicContext = alias ? { repo: alias, cycle: context.cycle, redacted: true } : context;
     const log = (event, fields = {}, publicFields = alias ? countsIn(fields) : fields) => {
       const head = { time: new Date(now()).toISOString(), runId, event };
-      write(fullPath, { ...head, ...context, ...fields });
-      write(path, { ...head, ...publicContext, ...publicFields });
+      appendFileSync(fullPath, `${JSON.stringify({ ...head, ...context, ...fields })}\n`);
+      appendFileSync(path, `${hideHome(JSON.stringify({ ...head, ...publicContext, ...publicFields }))}\n`);
       if (!ROUTINE.has(event)) last = { event, id: alias ? undefined : fields.id };
     };
     const child = (more) => withContext({ ...context, ...more });
-    return Object.assign(log, { path, runId, now, context, all, read, child, public: () => readRunLog(path), last: () => last });
+    return Object.assign(log, { path, runId, now, context, all, read, child, public: () => readPublicLog(path), last: () => last });
   };
   return withContext({});
 }
 
-export const readRunLog = (path) => readFileSync(path, "utf8").split("\n").filter(Boolean).map(parseLine);
+const parseLog = (text) => text.split("\n").filter(Boolean).map(parseLine);
+export const readRunLog = (path) => parseLog(readFileSync(path, "utf8"));
+/** For a report that can be published. Logs from before the home folder was hidden can still have it. */
+export const readPublicLog = (path) => parseLog(hideHome(readFileSync(path, "utf8")));
 
 function parseLine(line) {
   try {

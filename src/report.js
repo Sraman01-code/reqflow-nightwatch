@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { TESTS_ONLY } from "./config.js";
 import { lastSignOfLife, plainSentence, readFacts } from "./report-facts.js";
 import { toHtml, toMarkdown } from "./report-render.js";
-import { fullLogPath, readRunLog } from "./run-log.js";
+import { fullLogPath, readPublicLog, readRunLog } from "./run-log.js";
 
 /**
  * Writes reports/<run-id>.md and .html from the run's public log alone, and returns their paths. If there are private
@@ -60,7 +60,7 @@ export function reportFromLog({ rootDir, runId }) {
   const full = existsSync(fullPath) ? readRunLog(fullPath) : [];
   // The last counts in the public log can be older than the kill.
   const summaries = privateSummaries(full).map(({ alias, counts }) => ({ event: "private.summary", repo: alias, redacted: true, ...counts }));
-  const events = [...readRunLog(join(runsDir, file)), ...summaries];
+  const events = [...readPublicLog(join(runsDir, file)), ...summaries];
   const isFinished = events.some(({ event }) => event === "run.finished" || event === "run.failed");
   const facts = { ...readFacts(events), cutOff: isFinished ? null : lastSignOfLife(events) };
   return {

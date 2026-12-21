@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { npmEnv } from "./commands.js";
+import { hideHome } from "./home.js";
 import { BASE, BRANCH_PREFIX } from "./work-repo.js";
 
 const MAX_REASON = 1500; // characters of a failed command's output
@@ -140,7 +141,7 @@ function planOnly(item, log) {
 
 /** The end of a command's output, in whole lines. */
 function lastLines(output) {
-  const text = output.trim();
+  const text = hideHome(output.trim()); // before the cut, see home.js
   if (text.length <= MAX_REASON) return text;
   const end = text.slice(-MAX_REASON);
   return end.slice(end.indexOf("\n") + 1);

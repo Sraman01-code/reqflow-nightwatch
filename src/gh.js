@@ -1,4 +1,5 @@
 import { githubRepo } from "./config.js";
+import { publicTail } from "./home.js";
 
 const GH_TIMEOUT_MS = 2 * 60_000;
 const SONAR_APP = "sonarqubecloud"; // the GitHub app behind the check. A check's name alone could be anyone's
@@ -27,7 +28,7 @@ export function githubCli({ config, repo, exec }) {
       timeoutMs: GH_TIMEOUT_MS,
     });
     if (timedOut) throw new Error(`${command} timed out`);
-    if (exitCode !== 0) throw new Error(`${command} failed: ${output.trim().slice(-500)}`);
+    if (exitCode !== 0) throw new Error(`${command} failed: ${publicTail(output.trim(), 500)}`);
     return stdout.trim();
   };
 }

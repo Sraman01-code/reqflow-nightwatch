@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
+import { hideHome, publicTail } from "./home.js";
 import { createRunner, stopLeftover } from "./processes.js";
 import { acquireRunLock } from "./run-lock.js";
 import { workRepo } from "./work-repo.js";
@@ -35,11 +36,11 @@ export async function openSession({ rootDir, config, log }) {
   const run = createRunner(pidFile);
   const activity = { command: null };
   const execWith = (logTo) => async (path, args, options) => {
-    const command = [basename(path), ...(options.shownArgs ?? args)].join(" ");
+    const command = hideHome([basename(path), ...(options.shownArgs ?? args)].join(" "));
     activity.command = command;
     try {
       const { output, stdout, ...result } = await run(path, args, options);
-      logTo("command", { command, cwd: options.cwd, ...result, output: output.slice(-OUTPUT_TAIL) });
+      logTo("command", { command, cwd: options.cwd, ...result, output: publicTail(output, OUTPUT_TAIL) });
       return { ...result, output, stdout };
     } finally {
       activity.command = null;
