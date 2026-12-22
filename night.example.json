@@ -1,0 +1,13 @@
+{
+  "targets": [
+    { "target": "https://github.com/YOUR-NAME/YOUR-PUBLIC-REPO", "gate": "sonarcloud" },
+    { "target": "https://github.com/YOUR-NAME/YOUR-PRIVATE-REPO", "gate": "tests-only", "private": true, "maxPullRequestsPerNight": 5 }
+  ],
+  "night": { "start": "23:00", "end": "07:00", "cycleMinutes": 30 },
+  "maxPullRequestsPerNight": 15,
+  "maxItemsPerCycle": 5,
+  "timeBudgetMinutes": 60,
+  "reporter": { "model": "ollama:qwen2.5:3b" },
+  "ghPath": "/usr/bin/gh",
+  "dryRun": false
+}
