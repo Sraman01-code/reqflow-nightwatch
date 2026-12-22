@@ -10,7 +10,9 @@ export const CLOCK_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 /** Gate mode for a repo that SonarQube Cloud cannot analyse: its pull requests stay drafts. */
 export const TESTS_ONLY = "tests-only";
-const GATES = ["sonarcloud", TESTS_ONLY];
+/** Gate mode for the demo: nothing is pushed, and pull requests are only logged after a local check. */
+export const LOCAL_GATE = "local";
+const GATES = ["sonarcloud", TESTS_ONLY, LOCAL_GATE];
 
 /** What can differ per target. `targetPullRequestLimit` is its own maxPullRequestsPerNight, null for none. */
 const DEFAULT_OPTIONS = { gate: GATES[0], private: false, maxItemsPerCycle: 5, targetPullRequestLimit: null };

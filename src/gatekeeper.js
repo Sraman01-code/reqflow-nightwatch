@@ -1,9 +1,10 @@
+import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { githubRepo, TESTS_ONLY } from "./config.js";
-import { updateTitle } from "./fixer.js";
+import { githubRepo, LOCAL_GATE, TESTS_ONLY } from "./config.js";
+import { LOCKFILES, updateTitle } from "./fixer.js";
 import { githubCli, qualityGate } from "./gh.js";
 import { CLOSED, REPLACED, UNFINISHED } from "./rejections.js";
-import { AUTHOR_EMAIL } from "./work-repo.js";
+import { AUTHOR_EMAIL, BASE } from "./work-repo.js";
 
 const LABEL = "nightwatch";
 export const NO_SONAR_LABEL = "no-sonar-gate";
@@ -26,8 +27,10 @@ const STATUS = {
  * The steps after Fixer's, for each item it committed (see fixerSteps). Once an item has a `gate` result
  * the steps in between pass it on, and `verdict` acts on it. None when the target is not on GitHub.
  * With the gate mode "tests-only" nothing asks SonarQube Cloud, and the pull request stays a draft.
+ * With "local" nothing leaves this computer: see localGatekeeperSteps.
  */
 export function gatekeeperSteps({ config, repo, exec, log, rejections, limitReached }) {
+  if (config.gate === LOCAL_GATE) return config.dryRun ? {} : localGatekeeperSteps({ repo, log, rejections });
   const github = githubRepo(config.target);
   if (!github) return {};
   if (config.dryRun) return { plan_pr: async (item) => planOnly(item, config, log) };
@@ -160,6 +163,48 @@ export function gatekeeperSteps({ config, repo, exec, log, rejections, limitReac
   }
 }
 
+/**
+ * Gatekeeper for the demo, which needs no GitHub account and no SonarQube. Nothing is pushed: the pull request it
+ * would open is logged instead, after a local gate that checks the commit only changes package.json and the lockfile.
+ * Fixer has already run the build and tests by then. Major updates are held, as always.
+ */
+function localGatekeeperSteps({ repo, log, rejections }) {
+  const steps = {
+    async push({ risk }) {
+      if (risk === "red") return decided("held", "Major update: a human has to decide");
+      return { pushed: false }; // the demo keeps everything on this computer
+    },
+
+    async open_pr(item) {
+      const title = updateTitle(item);
+      const body = pullRequestBody(item, { runId: log.runId, gate: LOCAL_GATE });
+      log("pr.would_open", { id: item.id, branch: item.branch, title, body });
+      return { pr: { number: null, url: null, branch: item.branch, title, logged: true } };
+    },
+
+    async gate({ folder, commit }) {
+      const changed = (await repo.git(["diff", "--name-only", "-z", BASE, commit])).split("\0").filter(Boolean);
+      const isUpdate = (file) => file === join(folder, "package.json") || LOCKFILES.includes(basename(file));
+      const other = changed.filter((file) => !isUpdate(file));
+      if (changed.length === 0) return decided("failed", "Local gate: the commit changes nothing");
+      if (other.length > 0) return decided("failed", `Local gate: the commit also changes ${other.join(", ")}`);
+      return decided("local", "Local gate passed: only package.json and the lockfile changed, after the build and tests passed");
+    },
+  };
+  const STATUSES = { local: "logged", held: "held", failed: "rejected", error: "failed" };
+  return {
+    ...Object.fromEntries(Object.entries(steps).map(([name, work]) => [name, recorded(name, work, log)])),
+    async verdict(item) {
+      if (item.status !== "fixed") return item;
+      const { result, reason } = item.gate;
+      const settled = { ...item, status: STATUSES[result], reason };
+      if (settled.status === "rejected") rejections.add(item, reason);
+      log(`item.${settled.status}`, settled);
+      return settled;
+    },
+  };
+}
+
 const decided = (result, reason) => ({ gate: { result, reason } });
 
 /** Left behind by a killed run that was not continued. One that Gatekeeper finished is not a draft, or has the label. */
@@ -213,6 +258,7 @@ function pullRequestBody({ name, folder, current, target, bump, risk, advisories
     ["Build", checks.build],
     ["Tests", checks.test],
     ...(isChecked ? [] : [["SonarQube", "**not checked**"]]),
+    ...(gate === LOCAL_GATE ? [["Quality gate", "local check only (demo)"]] : []),
     ["Nightwatch run", runId],
   ];
   const fixed = advisories.map(({ severity, title, url }) => `- ${plain(severity)}: ${plain(title)} ${plain(url)}`.trim());

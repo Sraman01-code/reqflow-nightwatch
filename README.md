@@ -85,32 +85,75 @@ flowchart TD
 
 ## Pull the plug
 
-Each update passes through these steps, and Omega saves a checkpoint after each one:
+The real night had no crash, so try it yourself. It takes about 4 minutes and needs Linux, Node.js 22.18 or newer, Git, and internet access for the npm registry. No GitHub account, SonarQube or Ollama.
+
+```sh
+git clone https://github.com/Sraman01-code/reqflow-nightwatch
+cd reqflow-nightwatch
+npm install
+npm run demo
+```
+
+`npm run demo` makes a sample repo with six old packages in `demo/`, which Git ignores, and runs a real night of 3 minutes on it: real npm, real Git, real tests, one cycle a minute. Nothing is pushed: Gatekeeper uses a local gate and only logs the pull request it would open. You see every step and every checkpoint as it is saved:
+
+```text
+08:42:31  Night 2026-12-22T03-12-31-424Z: 22 Dec 2026, 08:42 to 22 Dec 2026, 08:45
+08:42:32  scout      scanned .: 6 outdated, 3 security fixes
+08:42:32               checkpoint 5 saved
+08:42:32  scout      queue: 2 to work on now, 4 left for later cycles
+08:42:32               checkpoint 6 saved
+08:42:32  fixer      minimist 1.2.8: branch done (0.0 s)
+08:42:32               checkpoint 7 saved
+08:42:32  fixer      minimist 1.2.8: install...
+```
+
+**1. Pull the plug** while it runs, in either way:
+
+- press **Ctrl+C**, or
+- in a second terminal, in the same folder: `kill -9 $(cat demo/demo.pid)`
+
+**2. Run `npm run demo` again.** Its first line after the intro says where it goes on, and how much it won't do again:
+
+```text
+08:42:34  Resuming night 2026-12-22T03-12-31-424Z from the install step of minimist 1.2.8, skipping 4 finished steps (7 checkpoints saved)
+08:42:34  heartbeat  waiting for the next cycle at 08:42:34
+08:42:34  Cycle 1, continued
+08:42:34  fixer      minimist 1.2.8: install...
+08:42:34  fixer      minimist 1.2.8: install done (0.5 s)
+08:42:34               checkpoint 8 saved
+```
+
+The checkpoint count goes on from where it stopped. If you killed it between two cycles, it says so: `from the wait after cycle 1`.
+
+**3. Wait for the end.** The night keeps its original end time. Then it prints the morning report's path and summary, and checks that no work was done twice:
+
+```text
+08:45:31  Morning report: demo/reports/2026-12-22T03-12-31-424Z.md and demo/reports/2026-12-22T03-12-31-424Z.html
+08:45:31  0 pull requests ready for review, 4 pull requests logged but not opened (demo), 1 update refused, 0 skipped, 2 things for a human to look at. The run was cut off and resumed 2 times.
+08:45:31  Steps that ran twice: 1 (the install step of minimist), cut off by 2 kills. Every other step ran once.
+```
+
+What the night does with the six packages: `minimist`, `dayjs`, `semver` and `ms` pass and get a logged pull request, `uuid` 14 passes its tests but is held for a human because it is a major update, and `chalk` 6 fails the tests and is refused and remembered.
+
+The report's last section, "Crashes and resumes", names the step it was cut off in. Kill and restart as often as you like. If you restart after the end time, it goes straight to the report.
+
+**Good to know:**
+
+- Each update takes about a second, so most of the 3 minutes is waiting for the next cycle. A kill then resumes "from the wait after cycle 1", with no step repeated. To cut off a step, kill it in the first seconds of a cycle.
+- After a `kill -9`, your shell prints `Killed`. Ctrl+C prints `Stopped.` and how to continue.
+- When the night is over, `npm run demo` only shows where the report is. To watch it again from the start: `npm run demo -- --reset`.
+
+**How it works:** each update passes through these steps, and Omega saves a checkpoint after each one:
 
 `branch → install → build → test → commit → clean up → push → open PR → quality gate → verdict`
 
-Kill the process at any point and run the same command again. It continues the same run, with the same log and the same report, and repeats only the step that was cut off. Steps are safe to repeat: before it opens a PR, for example, Gatekeeper looks for the one it may already have opened.
+A restarted night reads its checkpoints, skips every finished step and repeats only the one that was cut off. Steps are safe to repeat: Fixer starts a cut-off install from a clean copy, and before it opens a PR, Gatekeeper looks for the one it may already have opened. A command a killed run left behind, such as a half-done `npm install`, is stopped first.
 
-The real night had no crash, so it doesn't prove this part. These do:
-
-**The simulated night.** A full 8-hour night on a fake clock, killed in the middle of an update:
+The same is tested on a full 8-hour night with a fake clock, killed in the middle of an update, in about 10 seconds:
 
 ```sh
 node --test --test-name-pattern="full 8-hour night" test/night.test.js
 ```
-
-**Do it yourself.** This uses a local copy of the demo API, so it needs no GitHub login and pushes nothing:
-
-```sh
-git clone https://github.com/Sraman01-code/nightwatch-legacy-api ../nightwatch-legacy-api
-echo '{ "target": "../nightwatch-legacy-api", "maxPullRequestsPerNight": 5, "timeBudgetMinutes": 60, "dryRun": false, "reporter": { "model": null } }' > try.json
-
-npm run fix -- --config try.json   # terminal 1
-pkill -9 -f src/cli.js             # terminal 2, while it is working
-npm run fix -- --config try.json   # terminal 1 again: it continues
-```
-
-The report's last section then says in which step it was cut off and when it resumed.
 
 ## Quick start
 
@@ -140,6 +183,7 @@ There are no secrets in the config: GitHub access comes from your `gh` login, an
 | `npm run night -- --config night.json` | The whole night, 23:00 to 07:00 by default |
 | `npm run night -- --config night.json --start now --end +60m` | A one-hour night, starting now |
 | `npm run report -- --run <run-id>` | Rebuilds a report from the log alone |
+| `npm run demo` | A 3-minute night on a sample repo in `demo/`, see [Pull the plug](#pull-the-plug). `-- --reset` starts it again |
 | `npm test` | All tests, without network access |
 
 For a real night, run it in `tmux` and keep the computer awake:

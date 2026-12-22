@@ -3,8 +3,9 @@ import { join } from "node:path";
 import { defineWorkflow } from "@future-agi/omega-core";
 import { aliasOf, CLOCK_TIME, forTarget, publicConfig, repoName } from "./config.js";
 import { logPrivateSummaries, writeReport } from "./report.js";
+import { finishedStepCount, lastSignOfLife } from "./report-facts.js";
 import { reporterProviders, reporterSteps } from "./reporter.js";
-import { createRunLog } from "./run-log.js";
+import { createRunLog, fullLogPath, readRunLog } from "./run-log.js";
 import { startSchedules, systemClock } from "./schedule.js";
 import { targetSteps } from "./scout.js";
 import { newRunId, openSession, rejectionsPathOf, RUN_ID, withRunLock } from "./session.js";
@@ -19,18 +20,20 @@ const MAX_SHOWN = 120;
  * say when the heartbeat, the cycles and the end are due (see schedule.js). Each target in each cycle is an Omega
  * thread of its own, so a night that is started again continues at the step it was killed in, and one broken
  * target does not stop the others.
- * `clock` and `runJob` are there for the tests. `say(text)` prints progress.
+ * `clock` and `runJob` are there for the tests. `say(text, { kind })` prints progress, and `onLine(line)` gets each
+ * line of the run log as it is written.
  */
-export function runNight({ config, rootDir, clock = systemClock, runJob = runThread, say = () => {} }) {
+export function runNight({ config, rootDir, clock = systemClock, runJob = runThread, say = () => {}, onLine }) {
   if (config.dryRun) {
     throw new Error('A night makes real changes, so it needs "dryRun": false. To only look, use npm run scout');
   }
-  return withRunLock(rootDir, () => runLocked({ config, rootDir, clock, runJob, say }));
+  return withRunLock(rootDir, () => runLocked({ config, rootDir, clock, runJob, say, onLine }));
 }
 
-async function runLocked({ config, rootDir, clock, runJob, say }) {
+async function runLocked({ config, rootDir, clock, runJob, say, onLine }) {
   const nightsDir = join(rootDir, ".omega", "nights");
-  const unfinished = newestUnfinished(nightsDir);
+  const newest = newestNight(nightsDir);
+  const unfinished = newest?.finishedAt ? undefined : newest;
   const night = unfinished ?? {
     runId: newRunId(clock.now()),
     config,
@@ -50,11 +53,14 @@ async function runLocked({ config, rootDir, clock, runJob, say }) {
   const everyMs = settings.night.cycleMinutes * MINUTE;
   const reportsDir = join(rootDir, "reports");
 
-  const log = createRunLog(join(rootDir, "runs"), runId, clock.now);
+  const runsDir = join(rootDir, "runs");
+  const before = existsSync(fullLogPath(runsDir, runId)) ? readRunLog(fullLogPath(runsDir, runId)) : [];
+  const log = createRunLog(runsDir, runId, clock.now, onLine);
   const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
   const plan = { ...settings.night, timeZone, startsAt: iso(startsAt), endsAt: iso(endsAt) };
+  if (unfinished) say(resumeLine({ runId, events: before, night, isOver: clock.now() >= endsAt }));
+  else say(`Night ${runId}: ${local(startsAt)} to ${local(endsAt)}`);
   log(unfinished ? "run.resumed" : "run.started", { config: settings, night: plan }, { config: publicConfig(settings), night: plan });
-  say(`${unfinished ? "Continuing night" : "Night"} ${runId}: ${local(startsAt)} to ${local(endsAt)}`);
   const { execWith, activity, openRepo } = await openSession({ rootDir, config: settings, log });
 
   let isBroken = false;
@@ -125,6 +131,9 @@ async function runLocked({ config, rootDir, clock, runJob, say }) {
     night.cycle.finishedAt = clock.now();
     save();
     log("cycle.finished", { cycle: number });
+    const next = jobs.cycle ? Math.max(clock.now(), jobs.cycle.lastRunAt + everyMs) : endsAt;
+    const then = next < endsAt ? `The next cycle starts at ${time(next)}` : `The night ends at ${time(endsAt)}`;
+    say(`Cycle ${number} done. ${then}`);
   }
 
   async function runTarget({ number, i, target, alias }) {
@@ -145,7 +154,7 @@ async function runLocked({ config, rootDir, clock, runJob, say }) {
         input: { target, cycle: number },
         log: targetLog,
       });
-      if (run.status === "succeeded") for (const item of outputOf(run, "items")) say(`  ${describe(item)}`);
+      if (run.status === "succeeded") for (const item of outputOf(run, "items")) say(`  ${describe(item)}`, { kind: "item" });
     } catch (error) {
       targetLog("target.failed", { error: error.message }); // the next cycle tries it again
       say(`  ${repoName(target)} failed: ${error.message.split("\n")[0]}`);
@@ -174,7 +183,22 @@ async function runLocked({ config, rootDir, clock, runJob, say }) {
 const describe = ({ name, target, folder, status, reason, pr }) =>
   `${name} ${target} in ${folder}: ${status}${status === "ready" || status === "draft" ? ` ${pr.url}` : ""}${reason ? ` (${reason.split("\n")[0]})` : ""}`;
 
+/** What a night that is started again says first: where it goes on, and how much it does not do again. */
+function resumeLine({ runId, events, night, isOver }) {
+  const { during } = lastSignOfLife(events);
+  const target = events.findLast(({ event, id }) => event === "branch.finished" && id === during?.id)?.target;
+  let place;
+  if (during?.id) place = `the ${during.step} step of ${during.id.split(":").at(-1)}${target ? ` ${target}` : ""}`;
+  else if (during) place = "the report";
+  else if (night.cycle && !night.cycle.finishedAt) place = `cycle ${night.cycle.number}, between two steps`;
+  else place = night.cycle ? `the wait after cycle ${night.cycle.number}` : "the wait for the first cycle";
+  const checkpoints = events.filter(({ event }) => event === "checkpoint").length;
+  const line = `Resuming night ${runId} from ${place}, skipping ${finishedStepCount(events)} finished steps (${checkpoints} checkpoints saved)`;
+  return isOver ? `${line}. Its end time has passed, so it goes straight to the report` : line;
+}
+
 const iso = (time) => new Date(time).toISOString();
+const time = (at) => new Date(at).toLocaleTimeString("en-GB");
 const local = (time) => new Date(time).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 
 const NIGHT_LENGTH = /^\+(\d{1,4})([mh])$/;
@@ -222,13 +246,11 @@ function saveNight(dir, night) {
   renameSync(`${path}.tmp`, path);
 }
 
-/** The newest night, if it has no report yet. */
-function newestUnfinished(nightsDir) {
+/** The saved state of the newest night in `nightsDir`, finished or not, or undefined. */
+export function newestNight(nightsDir) {
   if (!existsSync(nightsDir)) return undefined;
   const newest = readdirSync(nightsDir)
     .filter((id) => RUN_ID.test(id) && existsSync(join(nightsDir, id, "night.json")))
     .sort((a, b) => b.localeCompare(a))[0];
-  if (!newest) return undefined;
-  const night = JSON.parse(readFileSync(join(nightsDir, newest, "night.json"), "utf8"));
-  return night.finishedAt ? undefined : night;
+  return newest && JSON.parse(readFileSync(join(nightsDir, newest, "night.json"), "utf8"));
 }

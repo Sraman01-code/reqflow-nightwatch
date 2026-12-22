@@ -14,6 +14,7 @@
     "fix": "node --disable-warning=ExperimentalWarning src/cli.js",
     "night": "node --disable-warning=ExperimentalWarning src/cli.js night",
     "report": "node --disable-warning=ExperimentalWarning src/cli.js report",
+    "demo": "node --disable-warning=ExperimentalWarning src/cli.js demo",
     "test": "node --test \"test/*.test.js\""
   },
   "dependencies": {

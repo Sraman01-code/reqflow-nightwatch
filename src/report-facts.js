@@ -5,6 +5,9 @@ import { worstOf } from "./queue.js";
 const STEP_NAMES = ["branch", "install", "build", "test", "commit", "push", "open_pr", "gate"];
 const FINISHED = new Set(["target.ready", "folder.scanned", "queue.built", ...STEP_NAMES.map((name) => `${name}.finished`)]);
 const FAILED = new Set(STEP_NAMES.map((name) => `${name}.failed`));
+
+/** How many steps of agents' work a log says were finished. A continued run does not do those again. */
+export const finishedStepCount = (events) => events.filter(({ event }) => FINISHED.has(event)).length;
 const STEP_EVENT = new RegExp(`^(${[...STEP_NAMES, "reporter"].join("|")})\\.(\\w+)$`);
 
 const MAX_STORY = 8;
@@ -22,6 +25,7 @@ export function plainSentence(update) {
   const why = firstLine.length > MAX_WHY ? `${firstLine.slice(0, MAX_WHY)}...` : firstLine.replace(/\.$/, "");
   if (status === "ready") return `${what} ${tested}, passed the quality gate and is ready for review.`;
   if (status === "draft") return `${what} ${tested} and is a draft pull request. No SonarQube check ran.`;
+  if (status === "logged") return `${what} ${tested} and passed the local gate. Demo: its pull request was only logged.`;
   if (status === "already-open") {
     return `${what} still waits for review since an earlier run.${isUnchecked(update) ? " No SonarQube check ran." : ""}`;
   }
@@ -63,7 +67,7 @@ function readTotals(events) {
     startedAt: times[0],
     endedAt: times.at(-1),
     totalMs: Date.parse(times.at(-1)) - Date.parse(times[0]),
-    stepsFinished: events.filter(({ event }) => FINISHED.has(event)).length,
+    stepsFinished: finishedStepCount(events),
     stepsFailed: events.filter(({ event }) => FAILED.has(event)).length,
     checkpoints: of("checkpoint").length,
     commands: of("command").length,
@@ -88,6 +92,7 @@ function readDetails(events, { targets }) {
   const refused = withStatus("rejected", "failed");
   const ready = withStatus("ready").filter(isStillOpen);
   const drafts = withStatus("draft").filter(isStillOpen);
+  const logged = withStatus("logged");
   const stillOpen = withStatus("already-open").filter(isStillOpen);
 
   return {
@@ -95,11 +100,12 @@ function readDetails(events, { targets }) {
     opened: updates.filter(({ openedPr }) => openedPr),
     ready,
     drafts,
+    logged,
     waiting,
     changes: events.filter(({ event }) => event === "pr.changed"),
     refused,
     /** The updates the opening paragraph tells about, failures first. */
-    story: [...refused, ...ready, ...drafts, ...withStatus("fixed"), ...stillOpen, ...withStatus("held")].slice(0, MAX_STORY),
+    story: [...refused, ...ready, ...drafts, ...logged, ...withStatus("fixed"), ...stillOpen, ...withStatus("held")].slice(0, MAX_STORY),
     skipped: withStatus("skipped", "deferred"),
     left: readLeft(events),
     human: humanTasks({ events, updates, waiting, pullRequests }),
@@ -140,7 +146,7 @@ function readUpdates(events, { pullRequests, severalTargets }) {
     const change = (more) => handled.set(key, { ...handled.get(key), ...more });
     if (event.startsWith("item.") && event !== "item.repeat" && event !== "item.left") change({ ...fields, repo });
     if (event === "test.failed" || (event === "test.finished" && fields.checks?.test === "passed")) change({ tested: true });
-    if (event === "open_pr.finished") change({ openedPr: fields.pr });
+    if (event === "open_pr.finished" && fields.pr?.url) change({ openedPr: fields.pr }); // not one the demo only logged
     if (event === "rejection.saved" && handled.has(key)) change({ remembered: true });
     if (event === "branch.started") change({}); // so that a later "rejection.saved" finds it
   }

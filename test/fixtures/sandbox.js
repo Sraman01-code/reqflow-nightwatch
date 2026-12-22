@@ -7,6 +7,7 @@ import { join } from "node:path";
 export const GIT = "/usr/bin/git";
 const RUN_SCOUT = join(import.meta.dirname, "run-scout.js");
 const RUN_NIGHT = join(import.meta.dirname, "run-night.js");
+const RUN_DEMO = join(import.meta.dirname, "run-demo.js");
 
 /** The `npm outdated` entry of a package at 1.0.0 with a newer version. */
 export const newer = (version) => ({ current: "1.0.0", wanted: version, latest: version });
@@ -101,6 +102,11 @@ export function sandbox(t, npm, { folders = ["backend", "frontend"], changes = {
       const [node, args, options] = command({}, { TZ: "UTC" });
       const settings = JSON.stringify({ ...rest, targets: [only], night, ...changed });
       return spawnSync(node, [args[0], RUN_NIGHT, rootDir, settings, JSON.stringify(plan)], options);
+    },
+    /** Runs `npm run demo` in this folder on a fake clock (see run-demo.js), to its end or until it is killed. */
+    demo(plan) {
+      const [node, args, options] = command({}, { TZ: "UTC" });
+      return spawnSync(node, [args[0], RUN_DEMO, rootDir, JSON.stringify({ npmPath, gitPath: GIT, ...plan })], options);
     },
     /** Starts Nightwatch and returns the process. */
     start: (changed, env) => spawn(...command(changed, env)),

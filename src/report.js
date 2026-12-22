@@ -107,11 +107,12 @@ export function reportBlocks(facts) {
 
 const sentenceOf = ({ writer }, { id }) => writer?.sentences?.find((sentence) => sentence.id === id);
 
-function summaryLine({ ready, drafts, waiting, refused, skipped, left, human, updates, targets, privateTargets, crashes, failure, cutOff }) {
+function summaryLine({ ready, drafts, logged, waiting, refused, skipped, left, human, updates, targets, privateTargets, crashes, failure, cutOff }) {
   const urgent = waiting.filter(({ security }) => security).length;
   const parts = [
     `${count(ready, "pull request")} ready for review`,
     ...(drafts.length > 0 ? [`${count(drafts, "draft")} without a SonarQube check`] : []),
+    ...(logged.length > 0 ? [`${count(logged, "pull request")} logged but not opened (demo)`] : []),
     ...(waiting.length > 0 ? [`${waiting.length} still waiting from earlier runs (${urgent} with a security fix)`] : []),
     `${count(refused, "update")} refused`,
     `${skipped.length} skipped`,
@@ -166,8 +167,8 @@ const OPENED_RESULT = {
   failed: "Not finished, see Updates refused",
 };
 
-function openedBlocks({ opened }) {
-  if (opened.length === 0) return [{ text: "None." }];
+function openedBlocks({ opened, logged }) {
+  if (opened.length === 0 && logged.length === 0) return [{ text: "None." }];
   const rows = opened.map((update) => [
     { link: update.openedPr.url, text: `#${update.openedPr.number}` },
     label(update),
@@ -175,6 +176,8 @@ function openedBlocks({ opened }) {
     openedResult(update),
     advisoryText(update),
   ]);
+  const demoRows = logged.map((update) => ["not opened", label(update), { risk: update.risk }, "Passed the local gate. Demo: only logged", advisoryText(update)]);
+  rows.push(...demoRows);
   return [{ table: { head: ["PR", "Update", "Risk", "Result", "Security advisories"], rows } }];
 }
 

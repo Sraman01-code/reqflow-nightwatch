@@ -5,7 +5,7 @@ import { hideHome } from "./home.js";
 import { BASE, BRANCH_PREFIX } from "./work-repo.js";
 
 const MAX_REASON = 1500; // characters of a failed command's output
-const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json"];
+export const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json"];
 const QUIET = ["--no-audit", "--no-fund"];
 
 /**

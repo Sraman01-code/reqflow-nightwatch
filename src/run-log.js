@@ -26,8 +26,9 @@ export const fullLogPath = (runsDir, runId) => join(runsDir, "private", `${runId
  * - log.read(event) returns the full ones of one kind
  * - log.last() returns the last { event, id } of this process that was not routine, fit for the public log
  * - log.now() is the clock that stamps the lines, so everything in a run goes by the same time
+ * `onLine(line)` gets each full line after it was written, to show progress.
  */
-export function createRunLog(dir, runId, now = Date.now) {
+export function createRunLog(dir, runId, now = Date.now, onLine = () => {}) {
   const path = join(dir, `${runId}.jsonl`);
   const fullPath = fullLogPath(dir, runId);
   mkdirSync(dirname(fullPath), { recursive: true });
@@ -45,8 +46,10 @@ export function createRunLog(dir, runId, now = Date.now) {
     const publicContext = alias ? { repo: alias, cycle: context.cycle, redacted: true } : context;
     const log = (event, fields = {}, publicFields = alias ? countsIn(fields) : fields) => {
       const head = { time: new Date(now()).toISOString(), runId, event };
-      appendFileSync(fullPath, `${JSON.stringify({ ...head, ...context, ...fields })}\n`);
+      const line = { ...head, ...context, ...fields };
+      appendFileSync(fullPath, `${JSON.stringify(line)}\n`);
       appendFileSync(path, `${hideHome(JSON.stringify({ ...head, ...publicContext, ...publicFields }))}\n`);
+      onLine(line);
       if (!ROUTINE.has(event)) last = { event, id: alias ? undefined : fields.id };
     };
     const child = (more) => withContext({ ...context, ...more });
